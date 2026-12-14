@@ -51,8 +51,19 @@ Collected with one local PowerShell script on Windows, or the equivalent read-on
 | `NEX-OS-PROXY` | A WinHTTP proxy is set. |
 | `NEX-OS-DNS` | The DNS resolvers reported for this computer. The server list is the detail, so a change since the last case shows up in the diff. |
 | `NEX-OS-DNS-PUBLIC` | At least one resolver is not a private, loopback, or link-local address. |
+| `NEX-OS-AUTOLOGON` | Windows automatic sign-in is on. The account name is recorded. A saved password is not read. |
+| `NEX-OS-GUEST` | The Guest account is enabled. This is separate from Guest being an administrator. |
+| `NEX-OS-PASSWORD-OPTIONAL` | An enabled account does not require a password. On Linux this is root or a human account whose status is "no password." |
+| `NEX-OS-PASSWORD-NEVER` | An enabled Windows account is set so its password does not expire. |
+| `NEX-OS-UAC` | User Account Control is off. |
+| `NEX-OS-UAC-PROMPT` | User Account Control is on and does not ask before an administrator program runs. |
+| `NEX-OS-SMB1` | The SMB server still offers SMBv1. |
+| `NEX-OS-SSH-ROOT` | The main sshd config sets PermitRootLogin to yes. |
+| `NEX-OS-SSH-EMPTY` | The main sshd config sets PermitEmptyPasswords to yes. |
 
-Unknown is recorded in the case and is not treated as a failure. The commands are `Confirm-SecureBootUEFI`, `Get-BitLockerVolume`, `net accounts`, `net localgroup Administrators`, `Get-SmbServerConfiguration`, the Remote Desktop registry values, `Win32_QuickFixEngineering`, `Get-DnsClientServerAddress`, `netsh winhttp show proxy`, and `netsh wlan show interfaces`.
+Unknown is recorded in the case and is not treated as a failure. The commands are `Confirm-SecureBootUEFI`, `Get-BitLockerVolume`, `net accounts`, `net localgroup Administrators`, `Get-SmbServerConfiguration`, `Get-LocalUser`, the Winlogon and User Account Control registry values, the Remote Desktop registry values, `Win32_QuickFixEngineering`, `Get-DnsClientServerAddress`, `netsh winhttp show proxy`, and `netsh wlan show interfaces`.
+
+The Winlogon read uses `AutoAdminLogon` and `DefaultUserName` only. `DefaultPassword` is not requested. Linux reads the main `/etc/ssh/sshd_config` file and stops at the first `Match` block, so a drop-in or a conditional block is not a finding. `passwd -S` contributes the status word for root and for accounts whose numeric id is from 1000 through 59999. Home directories and password hashes are not stored. macOS reads `autoLoginUser` and `GuestEnabled` from the login window preferences.
 
 ## Nearby Wi-Fi — `NEX-WIFI-OPEN`, `NEX-WIFI-WEP`
 

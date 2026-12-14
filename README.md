@@ -47,7 +47,7 @@ Add `--yes` when stdin is not a terminal. `--silent` also skips the confirmation
 
 ## What a scan does
 
-- **OS check** reads the local firewall profiles and registered antivirus, plus a baseline: disk encryption, Secure Boot, local administrators, password policy, SMB signing, Remote Desktop, update age, DNS, proxy, and the connected Wi-Fi network. On Windows it uses PowerShell and falls back to `netsh`.
+- **OS check** reads the local firewall profiles and registered antivirus, plus a baseline: disk encryption, Secure Boot, local administrators, password policy, sign-in flags, SMB signing, Remote Desktop, update age, DNS, proxy, and the connected Wi-Fi network. Sign-in flags cover automatic sign-in, the Guest account, accounts with no password, User Account Control, SMBv1, and the main SSH daemon settings. Saved passwords are not read. On Windows it uses PowerShell and falls back to `netsh`.
 - **Network metadata** lists interface addresses, the IPv4 default gateway, and the connection type. IPv6 addresses are shown as bare addresses. Automatic 169.254 addresses on adapters without a lease are omitted. `--external` adds the public IP and its rough location.
 - **Listening sockets** come from `netstat -ano` or `ss`, with the bind address and process. On this computer, `--ports` uses that table for TCP and finishes in one read. Loopback-only sockets stay informational.
 - **Port scan** of another host is a non-blocking TCP connect scan in batches of 64, with one timeout per batch. The safe default is a short list, a rate limit, and no banner reads. `--protocol udp` probes a few well-known UDP services. Pass `--host` for other machines, or `--discover` to add addresses from the local neighbor table.

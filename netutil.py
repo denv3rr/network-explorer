@@ -11,7 +11,7 @@ import socket
 import subprocess
 from typing import Any, Optional
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"
 
 SERVICE_NAMES = {
     21: "ftp",

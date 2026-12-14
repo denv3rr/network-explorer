@@ -93,6 +93,15 @@ _ADVICE = {
     "NEX-OS-PROXY": "Traffic may pass through another computer first. That is normal at work. At home, turn the proxy off unless you set it up.",
     "NEX-OS-DNS": "These are the address books this computer uses. Nothing to change unless the list is not the one you chose.",
     "NEX-OS-DNS-PUBLIC": "A public address book such as 1.1.1.1 or 8.8.8.8 is normal if you chose it. If you did not, set DNS back to your router.",
+    "NEX-OS-AUTOLOGON": "Turn off automatic sign-in so this PC asks for a password at startup. In netplwiz, check Users must enter a user name and password.",
+    "NEX-OS-GUEST": "Turn the Guest account off. A guest sign-in is a shared door into this PC.",
+    "NEX-OS-PASSWORD-OPTIONAL": "Give this account a password, or disable the account if nobody uses it.",
+    "NEX-OS-PASSWORD-NEVER": "A password that never expires is normal on a home PC you alone use. On a shared PC, set an expiration.",
+    "NEX-OS-UAC": "Turn User Account Control back on. It asks before a program changes this PC.",
+    "NEX-OS-UAC-PROMPT": "User Account Control is on, but it does not ask before an administrator program runs. Set it to ask.",
+    "NEX-OS-SMB1": "Turn off SMBv1. It is an old file-sharing protocol, and current Windows sharing does not need it.",
+    "NEX-OS-SSH-ROOT": "Set SSH so root cannot sign in with a password. prohibit-password or no are the usual choices.",
+    "NEX-OS-SSH-EMPTY": "Set SSH to refuse accounts that have no password.",
     "NEX-WEB-HTTPS": "The site did not answer on a secure address. Do not type a password on a page whose address starts with http://.",
     "NEX-WEB-HEADERS": "The site is missing a few protective labels. That is for the person who runs the site to fix, not a switch on your PC.",
     "NEX-WEB-COOKIES": "A cookie from that site is missing a safety flag. That is for the site owner to fix.",
@@ -705,6 +714,112 @@ def _findings_baseline(findings: list, baseline: dict) -> None:
                 subject="dns",
                 evidence="DNS servers: " + ", ".join(public),
             )
+    _findings_sign_in(findings, baseline)
+
+
+def _findings_sign_in(findings: list, baseline: dict) -> None:
+    autologon = baseline.get("autologon") if isinstance(baseline.get("autologon"), dict) else {}
+    if autologon.get("enabled") is True:
+        user = str(autologon.get("user") or "").strip()
+        detail = "Automatic sign-in is on."
+        if user:
+            detail = f"Automatic sign-in is on for {user}. Anyone who can start this PC is signed in as that account."
+        _add(
+            findings,
+            "high",
+            "Automatic sign-in is on",
+            detail,
+            finding_id="NEX-OS-AUTOLOGON",
+            subject=user or "autologon",
+            evidence="AutoAdminLogon=1",
+        )
+    uac = baseline.get("uac") if isinstance(baseline.get("uac"), dict) else {}
+    if uac.get("enabled") == "off":
+        _add(
+            findings,
+            "high",
+            "User Account Control is off",
+            "Programs can change this PC without asking.",
+            finding_id="NEX-OS-UAC",
+            subject="uac",
+            evidence="EnableLUA=0",
+        )
+    elif uac.get("prompt") == "silent":
+        _add(
+            findings,
+            "medium",
+            "User Account Control does not ask",
+            "An administrator program can run without a prompt.",
+            finding_id="NEX-OS-UAC-PROMPT",
+            subject="uac",
+            evidence="ConsentPromptBehaviorAdmin=0",
+        )
+    if baseline.get("smb1") is True:
+        _add(
+            findings,
+            "high",
+            "SMBv1 is enabled",
+            "The server still offers the old SMB protocol.",
+            finding_id="NEX-OS-SMB1",
+            subject="smb",
+            evidence="EnableSMB1Protocol=true",
+        )
+    guest_reported = False
+    for account in baseline.get("local_accounts") or []:
+        if not isinstance(account, dict) or not account.get("enabled"):
+            continue
+        name = str(account.get("name") or "").strip()
+        if not name:
+            continue
+        if (account.get("guest") or name.lower() == "guest") and not guest_reported:
+            guest_reported = True
+            _add(
+                findings,
+                "medium",
+                "The Guest account is enabled",
+                "Guest can sign in on this PC.",
+                finding_id="NEX-OS-GUEST",
+                subject="Guest",
+            )
+        if account.get("password_required") is False:
+            _add(
+                findings,
+                "high",
+                f"{name} does not require a password",
+                "The account can sign in with an empty password.",
+                finding_id="NEX-OS-PASSWORD-OPTIONAL",
+                subject=name,
+            )
+        if account.get("password_never_expires") is True:
+            _add(
+                findings,
+                "low",
+                f"The password for {name} never expires",
+                "The account is enabled and its password is set not to expire.",
+                finding_id="NEX-OS-PASSWORD-NEVER",
+                subject=name,
+            )
+    ssh = baseline.get("ssh") if isinstance(baseline.get("ssh"), dict) else {}
+    if str(ssh.get("permit_root") or "").lower() == "yes":
+        _add(
+            findings,
+            "medium",
+            "SSH allows root to sign in with a password",
+            "PermitRootLogin is yes in the main sshd configuration.",
+            finding_id="NEX-OS-SSH-ROOT",
+            subject="sshd",
+            evidence="PermitRootLogin yes",
+        )
+    if str(ssh.get("empty_passwords") or "").lower() == "yes":
+        _add(
+            findings,
+            "high",
+            "SSH allows accounts with no password",
+            "PermitEmptyPasswords is yes in the main sshd configuration.",
+            finding_id="NEX-OS-SSH-EMPTY",
+            subject="sshd",
+            evidence="PermitEmptyPasswords yes",
+        )
 
 
 def render_markdown(payload: dict) -> str:

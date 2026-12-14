@@ -471,6 +471,7 @@ _AUDIT_LIMITATIONS = [
     "Listening sockets come from the operating system table. A connect scan was not used to judge this host.",
     "A listening socket does not prove that another computer can connect. The host firewall can still drop that traffic.",
     "Baseline values are what the local tools reported. Unknown means the tool could not read that setting.",
+    "Sign-in checks read account flags and SSH settings. They do not read passwords, hashes, or saved sign-in secrets.",
     "Firewall reachability is an inbound-rule reading. It is not a completed connection from another computer.",
 ]
 
