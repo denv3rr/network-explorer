@@ -1,3 +1,4 @@
+from console import Palette, findings_block, wrap_text
 from report import build_findings, decide_exit_code, posture_level, render_markdown
 
 
@@ -180,7 +181,10 @@ def test_dns_resolvers_become_findings():
                         "firewall": "active",
                         "baseline": {
                             "dns": [
-                                {"interface": "Ethernet", "servers": ["192.168.1.1", "1.1.1.1"]},
+                                {
+                                    "interface": "Ethernet",
+                                    "servers": ["192.168.1.1", "1.1.1.1", "100.64.0.1", "dns.google"],
+                                },
                             ]
                         },
                     }
@@ -193,6 +197,8 @@ def test_dns_resolvers_become_findings():
     assert "192.168.1.1" in by_id["NEX-OS-DNS"]["detail"]
     assert by_id["NEX-OS-DNS-PUBLIC"]["severity"] == "low"
     assert "1.1.1.1" in by_id["NEX-OS-DNS-PUBLIC"]["detail"]
+    assert "100.64.0.1" not in by_id["NEX-OS-DNS-PUBLIC"]["detail"]
+    assert "dns.google" not in by_id["NEX-OS-DNS-PUBLIC"]["detail"]
 
 
 def test_unavailable_bluetooth_is_not_a_failed_check():
@@ -232,6 +238,89 @@ def test_markdown_keeps_defensive_results_and_omits_active_paths():
     assert "Findings" in text
     assert "example.com" in text
     assert ".env" not in text
+
+
+def test_a_host_named_inventory_does_not_hide_other_ports():
+    findings = build_findings(
+        [
+            {
+                "module": "ports",
+                "result": {
+                    "inventory": {"method": "connect", "protocol": "tcp", "open_ports": {23: True}},
+                    "10.0.0.9": {"method": "connect", "protocol": "tcp", "open_ports": {21: True}},
+                },
+            }
+        ]
+    )
+    ids = {item["id"] for item in findings}
+    assert "NEX-PORT-23" in ids
+    assert "NEX-PORT-21" in ids
+
+
+def test_mixed_listener_uses_the_network_binding():
+    findings = build_findings(
+        [
+            {
+                "module": "listeners",
+                "result": {
+                    "host": "lab",
+                    "listeners": [
+                        {
+                            "protocol": "tcp",
+                            "address": "127.0.0.1",
+                            "port": 445,
+                            "exposure": "local",
+                            "reachability": {
+                                "state": "local",
+                                "detail": "Other computers do not reach this socket.",
+                            },
+                        },
+                        {
+                            "protocol": "tcp",
+                            "address": "0.0.0.0",
+                            "port": 445,
+                            "exposure": "all",
+                            "reachability": {
+                                "state": "no-allow-rule",
+                                "detail": "No inbound allow rule names this port.",
+                            },
+                        },
+                    ],
+                },
+            }
+        ]
+    )
+    assert len(findings) == 1
+    assert "No inbound allow rule" in findings[0]["detail"]
+    assert "do not reach" not in findings[0]["detail"]
+
+
+def test_firewall_finding_says_what_to_do_and_the_line_is_kept_whole():
+    findings = build_findings([{"module": "os", "result": {"data": {"firewall": "inactive"}}}])
+    firewall = next(item for item in findings if item["id"] == "NEX-OS-FW-OFF")
+    assert "Windows Security" in firewall["action"]
+    lines = wrap_text(firewall["action"], 24)
+    assert " ".join(lines) == firewall["action"]
+    block = findings_block([firewall], Palette(enabled=False))
+    assert "Do this:" in block
+    assert "Windows Security" in " ".join(block.split())
+
+
+def test_suppressed_finding_hides_the_action_in_markdown():
+    text = render_markdown(
+        {
+            "findings": [
+                {
+                    "severity": "high",
+                    "title": "Firewall is off",
+                    "detail": "off",
+                    "action": "Turn it on",
+                    "suppressed": True,
+                }
+            ]
+        }
+    )
+    assert "Do this" not in text
 
 
 def test_exit_codes():

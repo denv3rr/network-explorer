@@ -79,8 +79,9 @@ def parse_port_filter(spec: str):
         part = part.strip()
         if not part:
             continue
-        if "-" in part:
-            left, right = part.split("-", 1)
+        if "-" in part or ":" in part:
+            # netsh uses 8000-8010. ufw uses 8000:8010.
+            left, right = part.replace(":", "-", 1).split("-", 1)
             if left.strip().isdigit() and right.strip().isdigit():
                 start, end = int(left), int(right)
                 if 1 <= start <= end <= 65535:
@@ -111,7 +112,8 @@ def _profiles(value: str) -> set:
     return {part.strip() for part in text.replace(";", ",").split(",") if part.strip()}
 
 
-def _rule_applies(rule: dict, protocol: str, port: int, active: list) -> bool:
+def _rule_targets(rule: dict, protocol: str, port: int) -> bool:
+    """True for an enabled inbound rule for this protocol and port. Profile is separate."""
     if str(rule.get("enabled") or "").lower() not in {"yes", "true", "enabled"}:
         return False
     direction = str(rule.get("direction") or "in").lower()
@@ -120,13 +122,31 @@ def _rule_applies(rule: dict, protocol: str, port: int, active: list) -> bool:
     rule_protocol = str(rule.get("protocol") or "").lower()
     if rule_protocol not in {protocol, "any"}:
         return False
-    if not port_filter_matches(parse_port_filter(str(rule.get("local_port") or "")), port):
-        return False
+    return port_filter_matches(parse_port_filter(str(rule.get("local_port") or "")), port)
+
+
+def _profile_match(rule: dict, active: list) -> str:
+    """``yes``, ``no``, or ``unknown`` when the active profile was not read.
+
+    An empty active list must not make a Domain or Private rule match. A rule
+    that says Any can still be judged.
+    """
     profiles = _profiles(str(rule.get("profiles") or ""))
-    if "any" in profiles or not active:
-        return True
+    if "any" in profiles:
+        return "yes"
+    if not active:
+        return "unknown"
     active_names = {str(name).strip().lower() for name in active}
-    return bool(profiles & active_names)
+    return "yes" if profiles & active_names else "no"
+
+
+def inbound_rules_from_text(text: str):
+    """Parse a netsh rule listing. An error or a bare ``Ok.`` stays unknown."""
+    body = text or ""
+    lowered = body.lower()
+    if "rule name" in lowered or "no rules match" in lowered:
+        return parse_netsh_inbound_rules(body)
+    return None
 
 
 def judge_reachability(row: dict, snapshot: Optional[dict]) -> dict:
@@ -175,14 +195,26 @@ def judge_reachability(row: dict, snapshot: Optional[dict]) -> dict:
     protocol = str(row.get("protocol") or "tcp").lower()
     allowed = []
     blocked = []
+    profile_unknown = False
     for rule in rules:
-        if not isinstance(rule, dict) or not _rule_applies(rule, protocol, port, active):
+        if not isinstance(rule, dict) or not _rule_targets(rule, protocol, port):
+            continue
+        match = _profile_match(rule, active)
+        if match == "unknown":
+            profile_unknown = True
+            continue
+        if match != "yes":
             continue
         action = str(rule.get("action") or "").lower()
         if action == "allow":
             allowed.append(rule)
         elif action in {"block", "deny"}:
             blocked.append(rule)
+    if not allowed and not blocked and profile_unknown:
+        return {
+            "state": "unknown",
+            "detail": "The active firewall profile was not read, so a profile-specific rule could not be judged.",
+        }
     if allowed and blocked:
         return {
             "state": "mixed",
@@ -284,7 +316,7 @@ def collect_firewall_snapshot() -> dict:
             ["netsh", "advfirewall", "firewall", "show", "rule", "name=all", "dir=in"],
             timeout=45,
         )
-        rules = parse_netsh_inbound_rules(rules_text) if rules_text.strip() else None
+        rules = inbound_rules_from_text(rules_text)
         try:
             active = _windows_active_profiles()
         except Exception:

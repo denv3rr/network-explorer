@@ -8,7 +8,7 @@ Each entry is what the check reads, the finding it can produce, and the limit of
 - Establishes the bind address, port, protocol, and process id of sockets in the LISTENING state.
 - A loopback-only socket is informational, and only when the port is on the named exposure list. A socket bound to `0.0.0.0`, `::`, or a LAN address keeps the exposure severity for that port.
 - A socket bound beyond loopback on any other TCP port is `NEX-LISTEN-<port>` at info. That is how a new listener shows up in `nex diff`. Loopback-only sockets on unlisted ports are omitted.
-- Each listener can carry a `reachability` judgment: `local`, `not-enforcing`, `allowed`, `no-allow-rule`, `mixed`, or `unknown`. It is read from inbound firewall rules. It does not prove that another computer can complete a handshake. A program-specific allow rule can still permit a port that no port rule names, and an allow rule for every port is not treated as permission for one port.
+- Each listener can carry a `reachability` judgment: `local`, `not-enforcing`, `allowed`, `no-allow-rule`, `mixed`, or `unknown`. It is read from inbound firewall rules. It does not prove that another computer can complete a handshake. A program-specific allow rule can still permit a port that no port rule names, and an allow rule for every port is not treated as permission for one port. A profile-specific rule stays unknown when the active profile was not read. A failed rule listing stays unknown instead of "no allow rule."
 - Does not prove that another computer can complete a connection. The host firewall can still drop that traffic. A connect from this computer to itself does not test that either.
 - This is the audit path. A Windows connect scan of closed ports waits on SYN retransmissions (`TCP_MAXRT` / `SIO_TCP_INITIAL_RTO`), and it cannot see the bind address. The socket table answers both problems in one read.
 
@@ -72,7 +72,8 @@ Unknown is recorded in the case and is not treated as a failure. The commands ar
 - The JSON shape is `schema/assessment.schema.json`.
 - `nex-suppress.json` or `--suppress` marks a finding ignored until a date: `{"suppress": [{"id", "subject", "reason", "until"}]}`. `--strict` ignores suppressed high findings.
 - `nex diff` with no files compares the two newest cases for this computer. One file compares that case with the previous case for the same host. Two files compare those files.
-- Findings are matched on id and subject. Severity, title, detail, and suppression count as a change. Evidence, such as a process id, does not.
+- Findings are matched on id and subject. Severity, title, detail, and suppression count as a change. Evidence, such as a process id, does not. The plain-language "Do this" line is not part of the match.
+- High and medium findings are the ones to change. Info findings are a record so the next comparison can show what moved.
 - `nex watch` repeats the local audit. The first cycle prints the full result. Later cycles print the match against the previous case.
 - `nex` with no arguments opens a picker for the command line, the local console, or exit.
-- `nex ui` reads the same case directory. It binds to loopback only.
+- `nex ui` reads the same case directory. It binds to loopback only. Closing the browser page stops the program. A refresh, or another open tab, does not. Ctrl+C stops it too. If the page never opens, it stays up until Ctrl+C.

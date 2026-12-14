@@ -123,6 +123,62 @@ def test_evidence_only_difference_stays_unchanged():
     assert changes["unchanged"][0]["evidence"] == "pid 8"
 
 
+def test_case_order_survives_mixed_timestamp_shapes(tmp_path):
+    write_case(
+        {
+            "generated": "2026-12-01T00:00:00Z",
+            "modules": [{"module": "network", "result": {"hostname": "lab"}}],
+            "findings": [{"id": "NEW", "title": "december"}],
+        },
+        str(tmp_path),
+    )
+    write_case(
+        {
+            "generated": "20260101T000000Z",
+            "modules": [{"module": "network", "result": {"hostname": "lab"}}],
+            "findings": [{"id": "OLD", "title": "january"}],
+        },
+        str(tmp_path),
+    )
+    newest = cases_for_host(str(tmp_path), "lab")[-1]
+    assert newest["generated"].startswith("2026-12-01")
+
+
+def test_action_wording_is_not_a_match_change():
+    base = {
+        "id": "NEX-OS-FW-OFF",
+        "subject": "firewall",
+        "severity": "high",
+        "title": "off",
+        "detail": "off",
+        "action": "Turn it on",
+    }
+    other = dict(base)
+    other["action"] = "Turn the firewall on in Windows Security."
+    changes = diff_findings([base], [other])
+    assert changes["changed"] == []
+    assert changes["unchanged"][0]["action"].startswith("Turn the firewall")
+
+
+def test_case_list_counts_what_needs_attention(tmp_path):
+    write_case(
+        {
+            "generated": "2026-10-15T19:00:00Z",
+            "modules": [{"module": "network", "result": {"hostname": "lab"}}],
+            "findings": [
+                {"id": "A", "severity": "high", "title": "a", "suppressed": True},
+                {"id": "B", "severity": "medium", "title": "b"},
+                {"id": "C", "severity": "info", "title": "c"},
+            ],
+        },
+        str(tmp_path),
+    )
+    row = cases_for_host(str(tmp_path), "lab")[-1]
+    assert row["high"] == 0
+    assert row["attention"] == 1
+    assert row["findings"] == 3
+
+
 def test_bad_suppression_date_is_rejected_and_does_not_hide(tmp_path):
     path = tmp_path / "suppress.json"
     path.write_text(

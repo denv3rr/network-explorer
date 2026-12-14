@@ -47,6 +47,58 @@ def clip(text, size: int) -> str:
     return clean[: size - 1] + "…"
 
 
+def wrap_text(text, size: int) -> list:
+    """Wrap on spaces so a full sentence stays readable in the terminal."""
+    clean = " ".join(str(text if text is not None else "").split())
+    if not clean:
+        return []
+    size = max(20, size)
+    lines = []
+    current = ""
+    for word in clean.split(" "):
+        if len(word) > size:
+            if current:
+                lines.append(current)
+                current = ""
+            while len(word) > size:
+                lines.append(word[:size])
+                word = word[size:]
+            current = word
+            continue
+        candidate = word if not current else f"{current} {word}"
+        if len(candidate) <= size:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+EXPOSURE_PLAIN = {
+    "local": "this computer only",
+    "all": "any address",
+    "lan": "this network",
+}
+
+REACH_PLAIN = {
+    "allowed": "firewall allows it",
+    "no-allow-rule": "no allow rule",
+    "local": "only this computer",
+    "not-enforcing": "firewall is off",
+    "mixed": "allow and block both match",
+    "unknown": "could not tell",
+}
+
+
+def plain_label(table: dict, value, default: str = "") -> str:
+    key = str(value or "").strip()
+    if not key:
+        return default
+    return table.get(key, key)
+
+
 def field(label: str, value, palette: Palette, paint: str = "") -> str:
     text = "" if value is None else str(value)
     color = paint or ""
@@ -133,11 +185,20 @@ def table(headers: list, rows: list, palette: Palette) -> str:
 
 _TOKEN_TONE = {
     "allowed": "bad",
+    "firewall allows it": "bad",
     "mixed": "warn",
+    "allow and block both match": "warn",
     "not-enforcing": "warn",
+    "firewall is off": "warn",
     "unknown": "warn",
+    "could not tell": "warn",
+    "any address": "warn",
+    "this network": "warn",
     "no-allow-rule": "ok",
+    "no allow rule": "ok",
     "local": "ok",
+    "this computer only": "ok",
+    "only this computer": "ok",
 }
 
 
@@ -153,7 +214,22 @@ def findings_block(findings: list, palette: Palette) -> str:
     rows = [item for item in findings or [] if isinstance(item, dict)]
     if not rows:
         return f"  {palette.MUTED}No findings.{palette.RESET}"
-    lines = []
+    attention = sum(
+        1 for item in rows if item.get("severity") in {"high", "medium"} and not item.get("suppressed")
+    )
+    notes = len(rows) - attention
+    if attention and notes:
+        note_word = "note is" if notes == 1 else "notes are"
+        summary = f"{attention} to look at. {notes} {note_word} only a record for the next comparison."
+        summary_paint = palette.WARN
+    elif attention:
+        summary = f"{attention} to look at."
+        summary_paint = palette.WARN
+    else:
+        note_word = "note is" if notes == 1 else "notes are"
+        summary = f"Nothing to change. {notes} {note_word} saved for the next comparison."
+        summary_paint = palette.OK
+    lines = [f"  {summary_paint}{summary}{palette.RESET}"]
     for finding in rows:
         severity = str(finding.get("severity") or "info")
         paint = palette.severity(severity)
@@ -166,7 +242,14 @@ def findings_block(findings: list, palette: Palette) -> str:
             f"{palette.HEADER}{ident}{palette.RESET}  {title}"
         )
         if finding.get("detail"):
-            lines.append(f"           {palette.MUTED}{clip(finding['detail'], width() - 14)}{palette.RESET}")
+            for line in wrap_text(finding["detail"], width() - 14):
+                lines.append(f"           {palette.MUTED}{line}{palette.RESET}")
+        if finding.get("action") and not finding.get("suppressed"):
+            action_lines = wrap_text(finding["action"], width() - 22)
+            if action_lines:
+                lines.append(f"           {palette.HIGHLIGHT}Do this: {action_lines[0]}{palette.RESET}")
+                for extra in action_lines[1:]:
+                    lines.append(f"           {palette.HIGHLIGHT}         {extra}{palette.RESET}")
         if finding.get("suppression_reason"):
             lines.append(
                 f"           {palette.MUTED}Suppressed: {clip(finding['suppression_reason'], width() - 26)}{palette.RESET}"

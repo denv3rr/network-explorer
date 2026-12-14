@@ -28,6 +28,7 @@
           "detail": { "type": "string" },
           "subject": { "type": "string" },
           "evidence": { "type": "string" },
+          "action": { "type": "string" },
           "suppressed": { "type": "boolean" },
           "suppression_reason": { "type": "string" }
         }

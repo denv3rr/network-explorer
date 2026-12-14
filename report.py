@@ -3,7 +3,7 @@
 import json
 from typing import Optional
 
-from netutil import ip_sort_key, is_nonpublic_ip, json_safe
+from netutil import ip_sort_key, is_global_ip, json_safe
 
 # Exposure notes for services that are commonly risky to leave reachable.
 # These are labels for the operator, not instructions for using the service.
@@ -25,6 +25,33 @@ EXPOSURE_NOTES = {
 
 _SEVERITY_ORDER = {"high": 0, "medium": 1, "low": 2, "info": 3}
 
+_PLAIN_SERVICE = {
+    21: "old file transfer (FTP)",
+    23: "old remote login (Telnet)",
+    445: "Windows file sharing",
+    1433: "a Microsoft database",
+    2375: "Docker's command port",
+    3306: "a MySQL database",
+    3389: "Remote Desktop",
+    5432: "a PostgreSQL database",
+    5900: "screen sharing",
+    6379: "a data store that may not ask for a password",
+    9200: "a search database",
+    11211: "a cache that does not check who connects",
+    27017: "a database that may not ask for a password",
+}
+
+
+def _listen_action(number: int, *, local_only: bool) -> str:
+    name = _PLAIN_SERVICE.get(number, "a program")
+    if local_only:
+        return f"Only this computer can reach {name}. Leave it unless you do not recognize the program."
+    return (
+        f"{name[0].upper()}{name[1:]} is waiting for connections. Turn it off if you do not use it. "
+        "If this computer is meant to offer it, leave it and keep the firewall on. "
+        "Waiting is not proof another computer can connect."
+    )
+
 
 def posture_level(value: str) -> str:
     """Classify a firewall or antivirus status word.
@@ -44,6 +71,48 @@ def posture_level(value: str) -> str:
     return "warn"
 
 
+_ADVICE = {
+    "NEX-OS-FW-OFF": "Turn the firewall on for the network you are using. On Windows that is Windows Security, Firewall & network protection.",
+    "NEX-OS-FW-PARTIAL": "Turn on every firewall profile, including Public. A cafe or hotel network uses the Public profile.",
+    "NEX-OS-FW-UNKNOWN": "Run the check again. If it still cannot read the firewall, open Windows Security and look at Firewall & network protection yourself.",
+    "NEX-OS-FW-PUBLIC": "Turn the Public firewall profile on before joining cafe, hotel, or other shared Wi-Fi.",
+    "NEX-OS-AV-MISSING": "Turn on Windows Security virus protection, or confirm that another antivirus product you installed is on.",
+    "NEX-OS-DEFENDER-RTP": "Open Virus & threat protection and confirm real-time protection is on. If another antivirus is installed, confirm that product is the one protecting this PC.",
+    "NEX-OS-SECUREBOOT": "Turn Secure Boot on in the PC firmware only if the manufacturer says this model supports it.",
+    "NEX-OS-BITLOCKER": "Turn on device encryption for this drive, and store the recovery key somewhere that is not only on this PC.",
+    "NEX-OS-PASSWORD": "Set a minimum password length above 0 so a local account cannot have a blank password.",
+    "NEX-OS-LOCKOUT": "A lockout limit stops endless password guesses. Set one on a shared PC. A single home account can leave this.",
+    "NEX-OS-ADMIN-GUEST": "Remove Guest from the Administrators group. A guest account should not be able to change the PC.",
+    "NEX-OS-SMB-SIGNING": "Turn on required SMB signing if this PC shares files. If it shares nothing, you can leave this.",
+    "NEX-OS-RDP-NLA": "Turn on Network Level Authentication for Remote Desktop, or turn Remote Desktop off if you never use it.",
+    "NEX-OS-RDP": "Remote Desktop is on and asks for a password first. Turn it off if you never connect to this PC from another computer.",
+    "NEX-OS-UPDATES": "Open Windows Update, or the system updater, and install updates. The newest one on record is more than 60 days old.",
+    "NEX-WIFI-OPEN": "This is a network nearby, not one you are required to join. Do not use it for mail, banking, or passwords.",
+    "NEX-WIFI-WEP": "Do not join this network. WEP is an old Wi-Fi password system. Use a network that says WPA2 or WPA3.",
+    "NEX-WIFI-CURRENT": "You are connected to weak Wi-Fi. Avoid passwords and payments on it, or ask whoever runs the network to use WPA2 or WPA3.",
+    "NEX-OS-PROXY": "Traffic may pass through another computer first. That is normal at work. At home, turn the proxy off unless you set it up.",
+    "NEX-OS-DNS": "These are the address books this computer uses. Nothing to change unless the list is not the one you chose.",
+    "NEX-OS-DNS-PUBLIC": "A public address book such as 1.1.1.1 or 8.8.8.8 is normal if you chose it. If you did not, set DNS back to your router.",
+    "NEX-WEB-HTTPS": "The site did not answer on a secure address. Do not type a password on a page whose address starts with http://.",
+    "NEX-WEB-HEADERS": "The site is missing a few protective labels. That is for the person who runs the site to fix, not a switch on your PC.",
+    "NEX-WEB-COOKIES": "A cookie from that site is missing a safety flag. That is for the site owner to fix.",
+    "NEX-TLS-EXPIRED": "The site's certificate date has passed. Do not ignore a browser warning there until the site owner renews it.",
+    "NEX-TLS-SOON": "The site's certificate expires within 30 days. The site owner should renew it before that date.",
+    "NEX-TLS-ERROR": "This check could not read the certificate. If the browser also warns you, do not continue past that warning.",
+    "NEX-PORT-FAILED": "Run the port check again. If it fails the same way, the message above is the reason.",
+}
+
+
+def _advice(finding_id: str, action: str) -> str:
+    if action:
+        return action
+    if finding_id.startswith("NEX-MODULE-"):
+        return "Run that check again. If it keeps failing, the message above is the reason."
+    if finding_id.startswith("NEX-UNAVAILABLE-"):
+        return "Nothing to change. This check is not available on this computer."
+    return _ADVICE.get(finding_id, "")
+
+
 def _add(
     findings: list,
     severity: str,
@@ -53,6 +122,7 @@ def _add(
     finding_id: str,
     subject: str = "",
     evidence: str = "",
+    action: str = "",
 ) -> None:
     item = {
         "id": finding_id,
@@ -61,6 +131,9 @@ def _add(
         "detail": detail,
         "subject": subject,
     }
+    advice = _advice(finding_id, action)
+    if advice:
+        item["action"] = advice
     if evidence:
         item["evidence"] = evidence
     findings.append(item)
@@ -108,12 +181,14 @@ def build_findings(modules, outbound: Optional[dict] = None) -> list[dict]:
             _findings_os(findings, result)
         elif module == "wifi":
             _findings_wifi(findings, result)
-        elif module in {"ports", "listeners"}:
-            _findings_ports(
+        elif module == "listeners":
+            _findings_from_listeners(
                 findings,
-                result if module == "ports" else {"inventory": result},
-                skip_socket_table=module == "ports" and skip_socket_table,
+                str(result.get("host") or "localhost"),
+                result.get("listeners") or [],
             )
+        elif module == "ports":
+            _findings_ports(findings, result, skip_socket_table=skip_socket_table)
         elif result.get("status") in {"unavailable", "no_adapter", "unsupported"}:
             _add(
                 findings,
@@ -278,15 +353,21 @@ def _listener_evidence(row: dict) -> str:
 
 
 def _reach_clause(rows: list) -> str:
-    seen = []
+    """One firewall sentence. Prefer a binding other computers can reach."""
+    local = []
+    beyond = []
     for row in rows or []:
         reach = row.get("reachability") if isinstance(row.get("reachability"), dict) else None
         detail = str(reach.get("detail") or "").strip() if reach else ""
-        if detail and detail not in seen:
-            seen.append(detail)
-    if not seen:
-        return ""
-    return " " + seen[0]
+        if not detail:
+            continue
+        if str(row.get("exposure") or "") == "local":
+            if detail not in local:
+                local.append(detail)
+        elif detail not in beyond:
+            beyond.append(detail)
+    chosen = beyond[0] if beyond else (local[0] if local else "")
+    return f" {chosen}" if chosen else ""
 
 
 def _findings_from_listeners(findings: list, host: str, listeners: list) -> None:
@@ -316,6 +397,7 @@ def _findings_from_listeners(findings: list, host: str, listeners: list) -> None
                 finding_id=f"NEX-LISTEN-{number}",
                 subject=host,
                 evidence=evidence,
+                action=_listen_action(number, local_only=True),
             )
             continue
         if note:
@@ -323,6 +405,7 @@ def _findings_from_listeners(findings: list, host: str, listeners: list) -> None
             detail = risk + " A listening socket does not by itself prove that other machines can connect." + reach
             severity = note[0]
             title = f"{host} is listening on TCP/{number}"
+            action = _listen_action(number, local_only=False)
         else:
             detail = (
                 "The socket is bound beyond loopback. It is not on the short list of services "
@@ -331,6 +414,10 @@ def _findings_from_listeners(findings: list, host: str, listeners: list) -> None
             )
             severity = "info"
             title = f"{host} is listening on TCP/{number}"
+            action = (
+                "A program is accepting network connections. If you know the program, you can leave it. "
+                "If you do not, quit the program or ask whoever set the computer up."
+            )
         _add(
             findings,
             severity,
@@ -339,15 +426,11 @@ def _findings_from_listeners(findings: list, host: str, listeners: list) -> None
             finding_id=f"NEX-LISTEN-{number}",
             subject=host,
             evidence=evidence,
+            action=action,
         )
 
 
 def _findings_ports(findings: list, result: dict, *, skip_socket_table: bool = False) -> None:
-    if "inventory" in result and isinstance(result.get("inventory"), dict):
-        inventory = result["inventory"]
-        host = str(inventory.get("host") or "localhost")
-        _findings_from_listeners(findings, host, inventory.get("listeners") or [])
-        return
     if result.get("error") and "open_ports" not in result and not any(
         isinstance(value, dict) and "open_ports" in value for value in result.values()
     ):
@@ -395,6 +478,10 @@ def _findings_ports(findings: list, result: dict, *, skip_socket_table: bool = F
                 note[1] + " This was a connect scan, so the bind address is not known.",
                 finding_id=f"NEX-PORT-{number}",
                 subject=str(host),
+                action=(
+                    f"This computer connected to {_PLAIN_SERVICE.get(number, 'that service')}. "
+                    "If that computer is yours and you do not use it, turn the service off. This check did not try to log in."
+                ),
             )
 
 
@@ -607,7 +694,7 @@ def _findings_baseline(findings: list, baseline: dict) -> None:
             subject="dns",
             evidence="DNS servers: " + ", ".join(ordered),
         )
-        public = [server for server in ordered if not is_nonpublic_ip(server)]
+        public = [server for server in ordered if is_global_ip(server)]
         if public:
             _add(
                 findings,
@@ -651,6 +738,8 @@ def render_markdown(payload: dict) -> str:
             prefix = f"`{ident}` " if ident else ""
             suffix = " _(suppressed)_" if finding.get("suppressed") else ""
             lines.append(f"- **{severity}** — {prefix}{title}. {detail}{suffix}".rstrip())
+            if finding.get("action") and not finding.get("suppressed"):
+                lines.append(f"  - Do this: {finding['action']}")
             if finding.get("evidence"):
                 lines.append(f"  - Evidence: {finding['evidence']}")
     lines.extend(["", "## Results", ""])

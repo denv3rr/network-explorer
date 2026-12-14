@@ -68,13 +68,13 @@ An explicit port list such as `--ports 22,80,443` or `--ports 1-2000` replaces t
 
 ## Reports
 
-`--json` writes a versioned object with `modules`, `findings`, and any lookup or outbound result. The shape is described in [schema/assessment.schema.json](schema/assessment.schema.json). `--report` writes Markdown. Each finding has a stable id, a subject, and, when there is one, an evidence line.
+`--json` writes a versioned object with `modules`, `findings`, and any lookup or outbound result. The shape is described in [schema/assessment.schema.json](schema/assessment.schema.json). `--report` writes Markdown. Each finding has a stable id, a subject, and, when there is something to do, a "Do this" line. Evidence is kept when the check recorded it.
 
 `nex audit` writes `cases/<host>/<timestamp>/` with `result.json`, `report.md`, and the raw command output under `evidence/`. `--case-dir` changes the root. Cases are kept. The rolling log under `logs/` is still pruned after 7 days.
 
 `nex diff` compares the two newest cases for this computer. `nex diff old.json new.json` compares those files, and `nex diff new.json` compares that file with the previous case for the same host. The diff prints findings that were added, changed, or cleared. A change is the same id and subject with a different severity, title, detail, or suppression. An audit prints the same match against the previous case when the run finishes, and a one-line tally as each module finishes.
 
-`nex` with no arguments opens a picker. Arrow keys move the filled row, and Enter confirms it. The choices are the command line, the local console, and exit. Enter on the first row opens the command line. `nex cases` lists the saved audits. `nex watch --interval 15m` repeats the local audit and prints the delta. The interval is at least 30 seconds. `nex ui` opens the console directly, on `127.0.0.1`, and opens a browser. The page is not reachable from another machine.
+`nex` with no arguments opens a picker. Arrow keys move the filled row, and Enter confirms it. The choices are the command line, the local console, and exit. Enter on the first row opens the command line. `nex cases` lists the saved audits. `nex watch --interval 15m` repeats the local audit and prints the delta. The interval is at least 30 seconds. `nex ui` opens the console directly, on `127.0.0.1`, and opens a browser. The page is not reachable from another machine. Closing that page stops the program and returns you to the prompt. Ctrl+C does the same. If the page never opens, the program stays up until Ctrl+C.
 
 A suppression file named `nex-suppress.json`, or passed with `--suppress`, has the form `{"suppress": [{"id": "NEX-LISTEN-445", "subject": "lab", "reason": "loopback", "until": "2027-01-01"}]}`. An `until` value has to be `YYYY-MM-DD`. A date that does not parse is rejected, and it does not hide the finding.
 

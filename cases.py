@@ -153,6 +153,13 @@ def list_cases(root: str) -> list:
             for item in findings
             if isinstance(item, dict) and item.get("severity") == "high" and not item.get("suppressed")
         )
+        attention = sum(
+            1
+            for item in findings
+            if isinstance(item, dict)
+            and item.get("severity") in {"high", "medium"}
+            and not item.get("suppressed")
+        )
         rows.append(
             {
                 "host": result.parent.parent.name,
@@ -162,10 +169,21 @@ def list_cases(root: str) -> list:
                 "directory": str(result.parent),
                 "findings": len([item for item in findings if isinstance(item, dict)]),
                 "high": high,
+                "attention": attention,
             }
         )
-    rows.sort(key=lambda item: (item["generated"], item["stamp"]))
+    rows.sort(key=lambda item: (_case_order(item), item["stamp"]))
     return rows
+
+
+def _case_order(row: dict) -> str:
+    """One timestamp shape so an ISO time and a compact folder name compare.
+
+    ``2026-12-01T00:00:00Z`` sorts before ``20260101T000000Z`` as raw text,
+    which would call December older than January.
+    """
+    text = str(row.get("generated") or row.get("stamp") or "")
+    return text.replace("-", "").replace(":", "")
 
 
 def _same_path(left: Path, right: Path) -> bool:
@@ -253,7 +271,8 @@ def finding_key(finding: dict) -> tuple:
 def _comparison_fields(finding: dict) -> tuple:
     """Fields that make two observations of the same subject a real change.
 
-    Evidence is left out. A process id can change without the finding changing.
+    Evidence and the plain-language action are left out. A process id, or
+    rewritten advice, can change without the finding changing.
     """
     return (
         str(finding.get("severity") or ""),

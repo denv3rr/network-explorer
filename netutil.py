@@ -133,10 +133,30 @@ def is_discovery_junk(ip: str) -> bool:
     return False
 
 
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+def is_global_ip(value: str) -> bool:
+    """True only for a parsed address on the public internet.
+
+    Shared CGNAT space and a name such as ``dns.google`` are not public
+    addresses. ``is_global`` is false for shared space on current Python;
+    the network check keeps that true on older ones too.
+    """
+    addr = _ip_or_none(value)
+    if addr is None or not addr.is_global:
+        return False
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT:
+        return False
+    return True
+
+
 def is_nonpublic_ip(value: str) -> bool:
     addr = _ip_or_none(value)
     if addr is None:
         return False
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT:
+        return True
     return (
         addr.is_private
         or addr.is_loopback
@@ -144,6 +164,7 @@ def is_nonpublic_ip(value: str) -> bool:
         or addr.is_multicast
         or addr.is_reserved
         or addr.is_unspecified
+        or not addr.is_global
     )
 
 

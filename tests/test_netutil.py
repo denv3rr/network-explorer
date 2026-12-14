@@ -5,6 +5,8 @@ import network_scanner
 from netutil import (
     __version__,
     is_discovery_junk,
+    is_global_ip,
+    is_nonpublic_ip,
     parse_default_gateway,
     parse_host_list,
     parse_neighbor_table,
@@ -30,6 +32,16 @@ def test_port_spec_rejects_bad_input():
         except ValueError:
             continue
         raise AssertionError(f"expected ValueError for {spec!r}")
+
+
+def test_shared_and_unparsed_addresses_are_not_public():
+    assert is_global_ip("8.8.8.8") is True
+    assert is_global_ip("1.1.1.1") is True
+    assert is_global_ip("192.168.1.1") is False
+    assert is_global_ip("100.64.0.1") is False
+    assert is_global_ip("dns.google") is False
+    assert is_nonpublic_ip("100.64.0.1") is True
+    assert is_nonpublic_ip("8.8.8.8") is False
 
 
 def test_discovery_filter_keeps_real_hosts():

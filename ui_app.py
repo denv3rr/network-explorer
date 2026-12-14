@@ -5,6 +5,7 @@ import logging
 import os
 import sys
 import threading
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -209,6 +210,8 @@ PAGE = r"""<!DOCTYPE html>
   .card.high .sev { color: var(--high); }
   .card.medium .sev, .card.low .sev { color: var(--med); }
   .card .title { margin-top: 4px; line-height: 1.35; }
+  .action { margin-top: 8px; color: var(--amber-2); font-size: 13px; line-height: 1.4; }
+  .plain { color: var(--muted); font-size: 13px; margin: 0 0 12px; max-width: 68ch; }
   .detail { margin-top: 4px; color: var(--muted); font-size: 13px; font-family: Bahnschrift, "Segoe UI", sans-serif; }
   .base-line {
     font-family: "Cascadia Code", Consolas, monospace;
@@ -286,25 +289,25 @@ PAGE = r"""<!DOCTYPE html>
         <div>
           <div class="kicker" id="host-kicker">This computer</div>
           <h1 id="headline">Case match</h1>
-          <p id="sub">Local assessment. Nothing on this page leaves the machine.</p>
+          <p id="sub">Saved checks for this computer. Nothing on this page leaves the machine.</p>
         </div>
         <div class="actions">
           <div class="status" id="status"></div>
-          <button class="run" id="run" type="button">Run audit</button>
+          <button class="run" id="run" type="button">Check this computer</button>
         </div>
       </div>
       <div class="error" id="error"></div>
       <div class="tabs">
-        <button type="button" id="tab-match" class="on">Match</button>
-        <button type="button" id="tab-case">This case</button>
+        <button type="button" id="tab-match" class="on">What changed</button>
+        <button type="button" id="tab-case">This check</button>
       </div>
       <div id="stage"></div>
     </main>
   </div>
   <footer class="foot">
-    <span>Loopback</span>
-    <span>Safe profile</span>
-    <span>A listening socket is not a completed connection</span>
+    <span>This computer only</span>
+    <span>Looks, does not change settings</span>
+    <span>A program waiting is not someone connecting</span>
   </footer>
 </div>
 <script>
@@ -327,6 +330,11 @@ function findingCard(item) {
   card.appendChild(head);
   card.appendChild(el("div", "title", item.title || "Finding"));
   if (item.detail) card.appendChild(el("div", "detail", item.detail));
+  if (item.suppressed) {
+    card.appendChild(el("div", "detail", item.suppression_reason ? "Set aside: " + item.suppression_reason : "Set aside for now."));
+  } else if (item.action) {
+    card.appendChild(el("div", "action", "Do this: " + item.action));
+  }
   return card;
 }
 
@@ -335,7 +343,7 @@ function renderRail() {
   clear(rail);
   const hosts = (state.overview && state.overview.hosts) || [];
   if (!hosts.length) {
-    rail.appendChild(el("div", "empty", "No cases yet. Run an audit to start a history."));
+    rail.appendChild(el("div", "empty", "No saved checks yet. Use Check this computer to start."));
     return;
   }
   hosts.forEach(function (block) {
@@ -345,9 +353,10 @@ function renderRail() {
     block.cases.slice().reverse().forEach(function (row) {
       const button = el("button", "case" + (row.result === state.path ? " on" : ""));
       button.type = "button";
-      button.appendChild(el("div", "when", row.generated.replace("T", " ").replace("Z", "")));
-      button.appendChild(el("div", "meta", row.findings + " findings"));
-      if (row.high) button.appendChild(el("div", "pip", row.high + " high"));
+      button.appendChild(el("div", "when", row.generated.replace("T", " ").replace("Z", " UTC")));
+      var look = row.attention != null ? row.attention : (row.high || 0);
+      button.appendChild(el("div", "meta", look ? look + " to look at" : row.findings + " notes"));
+      if (row.high) button.appendChild(el("div", "pip", row.high + " to fix soon"));
       button.addEventListener("click", function () { selectCase(row.result); });
       list.appendChild(button);
     });
@@ -383,7 +392,10 @@ function socketLine() {
     const reach = (row.reachability || {}).state || "";
     if (reach === "allowed" || reach === "not-enforcing") allowed += 1;
   });
-  return listeners.length + " sockets   ·   " + beyond + " beyond loopback   ·   " + allowed + " allowed by an inbound rule";
+  let text = listeners.length + (listeners.length === 1 ? " program waiting" : " programs waiting");
+  if (beyond) text += "  ·  " + beyond + " open to the network";
+  if (allowed) text += "  ·  firewall lets " + allowed + " in";
+  return text;
 }
 
 function column(className, title, items, mapItem) {
@@ -399,7 +411,7 @@ function renderMatch() {
   clear(stage);
   const diff = state.diff;
   if (!diff || diff.empty) {
-    stage.appendChild(el("div", "panel-empty", "One case so far. The next audit matches against this one."));
+    stage.appendChild(el("div", "panel-empty", "One check so far. Check again later to see what changed."));
     renderCaseBody(stage);
     return;
   }
@@ -413,16 +425,24 @@ function renderMatch() {
   stage.appendChild(el("div", "against", prev ? "Against  " + prev.replace("T", "  ").replace("Z", " UTC") : "Against the previous case"));
   const sockets = socketLine();
   if (sockets) stage.appendChild(el("div", "sockets", sockets));
+  stage.appendChild(el("div", "plain", "High and medium are the ones to change. Info is written down so the next check can show what moved."));
   const board = el("div", "board");
   board.appendChild(column("added", "Added", diff.added, function (item) { return item; }));
   board.appendChild(column("changed", "Changed", diff.changed, function (item) {
     const after = item.after || {};
     const before = item.before || {};
+    var title = after.title || "";
+    if ((before.severity || "") !== (after.severity || "")) {
+      title = "Was " + (before.severity || "unknown") + ", now " + (after.severity || "unknown") + ". " + title;
+    }
     return {
       severity: after.severity,
       id: after.id,
-      title: (before.severity || "?") + " → " + (after.severity || "?") + "  " + (after.title || ""),
-      detail: after.detail || ""
+      subject: after.subject,
+      title: title,
+      detail: after.detail || "",
+      action: after.action || "",
+      suppressed: after.suppressed
     };
   }));
   board.appendChild(column("resolved", "Resolved", diff.resolved, function (item) { return item; }));
@@ -438,20 +458,32 @@ function moduleResult(name) {
 function renderCaseBody(stage) {
   const findings = (state.payload && state.payload.findings) || [];
   const wrap = el("div", "section");
-  wrap.appendChild(el("div", "kicker", "Findings"));
-  if (!findings.length) wrap.appendChild(el("div", "empty", "No findings in this case."));
-  findings.forEach(function (item) { wrap.appendChild(findingCard(item)); });
+  wrap.appendChild(el("div", "kicker", "What this check found"));
+  wrap.appendChild(el("div", "plain", "High means fix this soon. Medium is worth changing. Low can wait. Info is a note for the next comparison."));
+  if (!findings.length) wrap.appendChild(el("div", "empty", "Nothing was recorded in this check."));
+  const attention = findings.filter(function (item) {
+    return (item.severity === "high" || item.severity === "medium") && !item.suppressed;
+  });
+  const record = findings.filter(function (item) { return attention.indexOf(item) === -1; });
+  if (attention.length) {
+    wrap.appendChild(el("div", "kicker", "Look at these"));
+    attention.forEach(function (item) { wrap.appendChild(findingCard(item)); });
+  }
+  if (record.length) {
+    wrap.appendChild(el("div", "kicker", attention.length ? "For the record" : "Notes"));
+    record.forEach(function (item) { wrap.appendChild(findingCard(item)); });
+  }
   stage.appendChild(wrap);
 
   const listeners = (moduleResult("listeners") || {}).listeners || [];
   const tableWrap = el("div", "section");
-  tableWrap.appendChild(el("div", "kicker", "Listening sockets"));
+  tableWrap.appendChild(el("div", "kicker", "Programs waiting for connections"));
   if (!listeners.length) {
-    tableWrap.appendChild(el("div", "empty", "No socket inventory in this case."));
+    tableWrap.appendChild(el("div", "empty", "No programs are waiting for a connection in this check."));
   } else {
     const table = el("table");
     const head = el("tr");
-    ["Socket", "Bind", "Process", "Exposure", "Firewall"].forEach(function (label) {
+    ["Socket", "Address", "Program", "Who can connect", "Firewall"].forEach(function (label) {
       head.appendChild(el("th", "", label));
     });
     const thead = el("thead");
@@ -463,9 +495,18 @@ function renderCaseBody(stage) {
       tr.appendChild(el("td", "", (row.protocol || "tcp") + "/" + row.port));
       tr.appendChild(el("td", "", row.address || ""));
       tr.appendChild(el("td", "", row.process || (row.pid != null ? "pid " + row.pid : "")));
-      tr.appendChild(el("td", "", row.exposure || ""));
+      const exposureWords = { local: "this computer only", all: "any address", lan: "this network" };
+      tr.appendChild(el("td", "", exposureWords[row.exposure] || row.exposure || ""));
       const reach = row.reachability || {};
-      const tag = el("span", "tag " + (reach.state || ""), reach.state || "not recorded");
+      const reachWords = {
+        allowed: "firewall allows it",
+        "no-allow-rule": "no allow rule",
+        local: "only this computer",
+        "not-enforcing": "firewall is off",
+        mixed: "allow and block both match",
+        unknown: "could not tell"
+      };
+      const tag = el("span", "tag " + (reach.state || ""), reachWords[reach.state] || "not recorded");
       const cell = el("td");
       cell.appendChild(tag);
       if (reach.detail) cell.appendChild(el("div", "detail", reach.detail));
@@ -510,10 +551,13 @@ function render() {
     });
   });
   document.getElementById("host-kicker").textContent = host;
-  document.getElementById("headline").textContent = state.tab === "match" ? "Case match" : "This case";
+  document.getElementById("headline").textContent = state.tab === "match" ? "Case match" : "This check";
+  var look = (payload.findings || []).filter(function (item) {
+    return item && (item.severity === "high" || item.severity === "medium") && !item.suppressed;
+  }).length;
   document.getElementById("sub").textContent = payload.generated
-    ? payload.generated + "  ·  " + ((payload.findings || []).length) + " findings"
-    : "Local assessment. Nothing on this page leaves the machine.";
+    ? payload.generated.replace("T", " ").replace("Z", " UTC") + "  ·  " + (look ? look + " to look at" : "Nothing to change")
+    : "Saved checks for this computer. Nothing on this page leaves the machine.";
   renderRail();
   if (state.tab === "case") renderCase();
   else renderMatch();
@@ -553,7 +597,7 @@ async function poll() {
   const status = document.getElementById("status");
   const button = document.getElementById("run");
   if (job.running) {
-    status.textContent = job.message || "Audit running";
+    status.textContent = job.message || "Checking this computer";
     status.className = "status live";
     button.disabled = true;
     setTimeout(poll, 800);
@@ -561,7 +605,7 @@ async function poll() {
   }
   status.className = "status";
   button.disabled = false;
-  status.textContent = job.exit_code === 0 || job.exit_code == null ? "" : "Audit exited " + job.exit_code;
+  status.textContent = job.exit_code === 0 || job.exit_code == null ? "" : "The check stopped (" + job.exit_code + ")";
   if (job.error) state.error = job.error;
   await refresh();
 }
@@ -577,18 +621,47 @@ document.getElementById("tab-case").addEventListener("click", function () {
   render();
 });
 if (location.hash === "#case") state.tab = "case";
+function pageId() {
+  try {
+    var id = sessionStorage.getItem("nexPage");
+    if (!id) {
+      id = "p" + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      sessionStorage.setItem("nexPage", id);
+    }
+    return id;
+  } catch (err) {
+    return "page";
+  }
+}
+function pingConsole() {
+  var body = JSON.stringify({ id: pageId() });
+  fetch("/api/ping", {
+    method: "POST",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: body
+  }).catch(function () {});
+}
+pingConsole();
+setInterval(pingConsole, 2000);
+window.addEventListener("pageshow", pingConsole);
+window.addEventListener("pagehide", function () {
+  var body = JSON.stringify({ id: pageId() });
+  if (navigator.sendBeacon) navigator.sendBeacon("/api/bye", new Blob([body], { type: "application/json" }));
+  else fetch("/api/bye", { method: "POST", keepalive: true, headers: { "Content-Type": "application/json" }, body: body }).catch(function () {});
+});
 document.getElementById("run").addEventListener("click", async function () {
-  if (!window.confirm("Run a local audit of this computer and write a case?")) return;
+  if (!window.confirm("Check this computer and save the result? This only looks. It does not change any settings.")) return;
   const button = document.getElementById("run");
   button.disabled = true;
   const response = await fetch("/api/audit", { method: "POST" });
   if (response.status === 409) {
-    document.getElementById("status").textContent = "An audit is already running";
+    document.getElementById("status").textContent = "A check is already running";
     poll();
     return;
   }
   if (!response.ok) {
-    state.error = "Could not start the audit.";
+    state.error = "Could not start the check.";
     button.disabled = false;
     render();
     return;
@@ -604,6 +677,120 @@ refresh();
 
 _JOB = {"running": False, "error": "", "message": "", "exit_code": None}
 _LOCK = threading.Lock()
+_PRESENCE_LOCK = threading.Lock()
+_PRESENCE = {"seen": False, "pages": {}}
+
+# A refresh sends bye, then the same tab pings again. The grace covers that gap.
+# Silence is only a fallback for a crashed browser. It stays longer than a
+# background tab's timer throttle, so looking away does not stop the program.
+BYE_GRACE = 2.5
+QUIET_AFTER = 180.0
+
+
+def page_id_from_body(raw: bytes) -> str:
+    """Accept ``{"id": "..."}`` or a bare token. Anything else is one shared page."""
+    if not raw:
+        return "page"
+    token = ""
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        token = str(data.get("id") or "")
+    elif isinstance(data, str):
+        token = data
+    else:
+        token = raw.decode("utf-8", "replace")
+    cleaned = "".join(ch for ch in token if ch.isalnum() or ch in "-_")[:64]
+    return cleaned or "page"
+
+
+def page_left(now: float, seen: bool, pages: dict, *, bye_grace: float = None, quiet: float = None) -> bool:
+    """True when a browser connected and every page has since gone away.
+
+    Each tab has its own id. Closing one tab sends bye for that id only.
+    A refresh sends bye and then pings the same id, so the grace period
+    keeps the process up across the reload. Another open tab keeps it up.
+    A page that was never opened does not count.
+    """
+    if bye_grace is None:
+        bye_grace = BYE_GRACE
+    if quiet is None:
+        quiet = QUIET_AFTER
+    if not seen or not pages:
+        return False
+    for row in pages.values():
+        if not isinstance(row, dict):
+            return False
+        last = float(row.get("last") or 0)
+        bye = float(row.get("bye") or 0)
+        # A fresh bye is the reload window. Silence must not win during it,
+        # or a refresh of a quiet tab shuts the program down before the new page pings.
+        in_grace = bool(bye) and (now - bye) < bye_grace
+        departed = bool(bye) and not in_grace and (now - last) >= bye_grace
+        silent = last > 0 and (now - last) >= quiet and not in_grace
+        if not departed and not silent:
+            return False
+    return True
+
+
+def _remember(page_id: str, *, bye: bool) -> None:
+    now = time.monotonic()
+    token = page_id or "page"
+    with _PRESENCE_LOCK:
+        _PRESENCE["seen"] = True
+        pages = _PRESENCE["pages"]
+        row = pages.get(token)
+        if not isinstance(row, dict):
+            row = {"last": 0.0, "bye": 0.0}
+            pages[token] = row
+        if bye:
+            row["bye"] = now
+        else:
+            row["last"] = now
+            row["bye"] = 0.0
+        if len(pages) > 64:
+            oldest = min(pages, key=lambda key: (pages[key].get("last") or 0, pages[key].get("bye") or 0))
+            if oldest != token:
+                pages.pop(oldest, None)
+
+
+def note_ping(page_id: str = "page") -> None:
+    _remember(page_id, bye=False)
+
+
+def note_bye(page_id: str = "page") -> None:
+    _remember(page_id, bye=True)
+
+
+def presence_snapshot() -> tuple:
+    with _PRESENCE_LOCK:
+        pages = {
+            key: {"last": float(row.get("last") or 0), "bye": float(row.get("bye") or 0)}
+            for key, row in _PRESENCE["pages"].items()
+            if isinstance(row, dict)
+        }
+        return bool(_PRESENCE["seen"]), pages
+
+
+def reset_presence() -> None:
+    with _PRESENCE_LOCK:
+        _PRESENCE["seen"] = False
+        _PRESENCE["pages"] = {}
+
+
+def watch_until_page_leaves(server, stop: threading.Event, *, interval: float = 0.4, palette: Palette = None) -> bool:
+    """Shut the loopback server down once every open page has left."""
+    while not stop.wait(interval):
+        seen, pages = presence_snapshot()
+        if page_left(time.monotonic(), seen, pages):
+            muted = palette.MUTED if palette is not None else ""
+            reset = palette.RESET if palette is not None else ""
+            print(f"\n  {muted}Page closed. Back at the prompt.{reset}")
+            server.shutdown()
+            return True
+    return False
 
 
 def resolve_case_file(root: str, raw: str) -> Path:
@@ -674,7 +861,7 @@ def _audit_worker(case_dir: str) -> None:
             _JOB["running"] = False
             _JOB["exit_code"] = code
             _JOB["message"] = ""
-            _JOB["error"] = "" if code in {0, 1} else f"Audit exited {code}"
+            _JOB["error"] = "" if code in {0, 1} else f"The check stopped ({code})."
     except Exception as exc:
         logging.exception("console audit failed")
         with _LOCK:
@@ -690,7 +877,7 @@ def start_audit(case_dir: str) -> bool:
             return False
         _JOB["running"] = True
         _JOB["error"] = ""
-        _JOB["message"] = "Reading this computer"
+        _JOB["message"] = "Checking this computer"
         _JOB["exit_code"] = None
     threading.Thread(target=_audit_worker, args=(case_dir,), daemon=True).start()
     return True
@@ -745,8 +932,41 @@ def make_handler(case_dir: str):
                 return
             _json(self, 404, {"error": "not found"})
 
+        def _read_body(self) -> bytes:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0:
+                return b""
+            if length > 4096:
+                remaining = length
+                while remaining > 0:
+                    chunk = self.rfile.read(min(remaining, 8192))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                return b""
+            return self.rfile.read(length)
+
+        def _empty(self, status: int) -> None:
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+
         def do_POST(self):
-            if urlparse(self.path).path != "/api/audit":
+            path = urlparse(self.path).path
+            raw = self._read_body()
+            if path == "/api/ping":
+                note_ping(page_id_from_body(raw))
+                self._empty(204)
+                return
+            if path == "/api/bye":
+                note_bye(page_id_from_body(raw))
+                self._empty(204)
+                return
+            if path != "/api/audit":
                 _json(self, 404, {"error": "not found"})
                 return
             if not start_audit(root):
@@ -757,23 +977,33 @@ def make_handler(case_dir: str):
     return Handler
 
 
+def bind_loopback(handler, port: int):
+    """Bind 127.0.0.1, trying the next ports when one is taken.
+
+    Port 0 asks the OS for a free port. A number past 65535 is refused
+    instead of raising.
+    """
+    try:
+        start = int(port)
+    except (TypeError, ValueError):
+        return None
+    for candidate in range(start, start + 20):
+        try:
+            return ThreadingHTTPServer(("127.0.0.1", candidate), handler)
+        except (OSError, OverflowError):
+            continue
+    return None
+
+
 def serve_ui(case_dir: str, port: int = 8765, *, open_browser: bool = True, show_banner: bool = True) -> int:
     """Serve the console on 127.0.0.1. Other interfaces are refused."""
     Path(case_dir).mkdir(parents=True, exist_ok=True)
     handler = make_handler(case_dir)
-    bound = None
-    server = None
-    for candidate in range(int(port), int(port) + 20):
-        try:
-            server = ThreadingHTTPServer(("127.0.0.1", candidate), handler)
-            bound = candidate
-            break
-        except OSError:
-            continue
-    if server is None or bound is None:
+    server = bind_loopback(handler, port)
+    if server is None:
         print("Could not bind a loopback port for the console.")
         return 1
-    url = f"http://127.0.0.1:{bound}/"
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
     colored = sys.stdout.isatty() or os.environ.get("NEX_COLOR") == "1"
     palette = Palette(enabled=colored)
     if show_banner:
@@ -781,13 +1011,23 @@ def serve_ui(case_dir: str, port: int = 8765, *, open_browser: bool = True, show
     print(field("CONSOLE", url, palette, palette.HIGHLIGHT))
     print(field("CASES", str(Path(case_dir).resolve()), palette))
     print(field("BIND", "127.0.0.1 only", palette, palette.WARN))
-    print(f"  {palette.MUTED}Other machines cannot open this page. Ctrl+C closes it.{palette.RESET}\n")
+    print(f"  {palette.MUTED}Closing the browser page stops this program. Ctrl+C does the same.{palette.RESET}\n")
+    reset_presence()
     if open_browser:
         threading.Timer(0.2, lambda: webbrowser.open(url)).start()
+    stop = threading.Event()
+    threading.Thread(
+        target=watch_until_page_leaves,
+        args=(server, stop),
+        kwargs={"palette": palette},
+        name="nex-ui-page",
+        daemon=True,
+    ).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nConsole closed.")
+        print(f"\n  {palette.MUTED}Back at the prompt.{palette.RESET}")
     finally:
+        stop.set()
         server.server_close()
     return 0

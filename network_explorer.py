@@ -33,7 +33,20 @@ from cases import (
     resolve_diff_pair,
     write_case,
 )
-from console import Palette, banner, field, findings_block, match_block, rule, select_option, stamp, table
+from console import (
+    EXPOSURE_PLAIN,
+    REACH_PLAIN,
+    Palette,
+    banner,
+    field,
+    findings_block,
+    match_block,
+    plain_label,
+    rule,
+    select_option,
+    stamp,
+    table,
+)
 from doctor import evaluate_doctor, gather_facts
 from listeners import run_listener_inventory
 from netutil import __version__, format_port, ip_sort_key, json_safe, parse_host_list
@@ -242,10 +255,10 @@ def print_summary(results, show_colors: bool) -> None:
                 rows.append([host, ports_text, f"{float(info.get('duration') or 0):.1f}s"])
             _table_or_lines(["Host", "Open Ports", "Duration"], rows, color)
             if any(isinstance(info, dict) and info.get("method") == "socket-table" for info in ports.values()):
-                print(f"\n  {color.MUTED}Local TCP state was read from the OS socket table, not a connect scan.{color.RESET}")
+                print(f"\n  {color.MUTED}These ports were read from this computer. Nothing was contacted.{color.RESET}")
 
     if "listeners" in by_mod:
-        print_section("Listening sockets", color)
+        print_section("Programs accepting connections", color)
         inventory = by_mod["listeners"]
         rows = []
         if isinstance(inventory, dict):
@@ -258,22 +271,27 @@ def print_summary(results, show_colors: bool) -> None:
                         f"{row.get('protocol', 'tcp')}/{row.get('port')}",
                         row.get("address") or "?",
                         row.get("process") or (f"pid {row.get('pid')}" if row.get("pid") is not None else "?"),
-                        row.get("exposure") or "?",
-                        reach.get("state") or "—",
+                        plain_label(EXPOSURE_PLAIN, row.get("exposure"), "?"),
+                        plain_label(REACH_PLAIN, reach.get("state"), "—"),
                     ]
                 )
         if rows:
-            _table_or_lines(["Socket", "Bind", "Process", "Exposure", "Firewall"], rows, color)
+            _table_or_lines(["Socket", "Address", "Program", "Who can connect", "Firewall"], rows, color)
             method = inventory.get("method") if isinstance(inventory, dict) else ""
-            print(f"\n  {color.MUTED}{len(rows)} sockets via {method}.{color.RESET}")
+            print(
+                f"\n  {color.MUTED}{len(rows)} programs"
+                + (f" via {method}" if method else "")
+                + ". A program waiting here is not proof another computer can connect."
+                + f"{color.RESET}"
+            )
         else:
-            note = "No listening sockets were returned."
+            note = "No programs are waiting for connections."
             if isinstance(inventory, dict) and inventory.get("error"):
                 note = str(inventory["error"])
             print(f"  {color.WARN}{note}{color.RESET}")
 
     if "os" in by_mod:
-        print_section("OS Security Posture", color)
+        print_section("Firewall and antivirus", color)
         payload = by_mod["os"]
         data = payload.get("data") if isinstance(payload, dict) else None
         if isinstance(payload, dict) and payload.get("error") and not data:
@@ -281,6 +299,8 @@ def print_summary(results, show_colors: bool) -> None:
         elif isinstance(data, dict) and data:
             firewall = str(data.get("firewall") or "unknown")
             print(field("FIREWALL", firewall.upper(), color, _tone(color, posture_level(firewall))))
+            if posture_level(firewall) == "bad":
+                print(f"  {color.MUTED}The firewall is off. Turn it on for the network you are using.{color.RESET}")
             if "antivirus" in data:
                 antivirus = str(data.get("antivirus") or "unknown")
                 print(field("ANTIVIRUS", antivirus.upper(), color, _tone(color, posture_level(antivirus))))
@@ -297,13 +317,14 @@ def print_summary(results, show_colors: bool) -> None:
             print(f"  {payload}")
 
     if "bluetooth" in by_mod:
-        print_section("Bluetooth Devices", color)
+        print_section("Bluetooth devices nearby", color)
         bluetooth = by_mod["bluetooth"]
         if isinstance(bluetooth, dict) and bluetooth.get("error"):
             print(f"  {color.WARN}Bluetooth unavailable:{color.RESET} {bluetooth.get('note') or bluetooth['error']}")
         elif isinstance(bluetooth, dict) and bluetooth.get("devices"):
             rows = [[item.get("name") or "Unknown", item.get("address") or "?", item.get("rssi")] for item in bluetooth["devices"]]
-            _table_or_lines(["Name", "Address", "RSSI (dBm)"], rows, color)
+            _table_or_lines(["Name", "Address", "Signal"], rows, color)
+            print(f"\n  {color.MUTED}A number closer to zero means a stronger signal.{color.RESET}")
         else:
             print(f"  {color.MUTED}No Bluetooth devices found.{color.RESET}")
 
@@ -736,7 +757,7 @@ def choose_port_scan_type() -> str:
 def choose_discover() -> bool:
     print(rule("Targets", C))
     _choice("1", "This computer only")
-    _choice("2", "This computer and discovered neighbors")
+    _choice("2", "This computer and devices already seen")
     try:
         choice = input(f"\n  {C.OK}▸{C.RESET}  ").strip()
     except EOFError:
@@ -748,19 +769,19 @@ def main_menu():
     while True:
         print(rule("Select", C))
         print(f"  {C.MUTED}SCAN{C.RESET}")
-        _choice("1", "Full local scan")
-        _choice("2", "Wi-Fi scan")
-        _choice("3", "Port scan")
-        _choice("4", "Neighbor table", "ARP, no port scan")
-        _choice("5", "Outbound check", "web, DNS, certificate")
-        _choice("6", "IP/domain lookup")
-        _choice("7", "Network metadata")
-        _choice("8", "OS security check")
-        _choice("9", "Bluetooth scan")
+        _choice("1", "Full checkup", "Wi-Fi, Bluetooth, firewall, addresses, ports")
+        _choice("2", "Wi-Fi networks nearby")
+        _choice("3", "Which ports answer")
+        _choice("4", "Devices already seen", "no extra probing")
+        _choice("5", "Check a website", "certificate, name lookup, page labels")
+        _choice("6", "Look up an address")
+        _choice("7", "This computer's addresses")
+        _choice("8", "Firewall and antivirus")
+        _choice("9", "Bluetooth devices nearby")
         print(f"\n  {C.MUTED}CASE{C.RESET}")
-        _choice("10", "Local audit", "writes a case and matches the previous one")
-        _choice("11", "Listening sockets")
-        _choice("12", "Compare with the last case")
+        _choice("10", "Save a checkup", "compare it with the last one")
+        _choice("11", "Programs accepting connections")
+        _choice("12", "What changed since last time")
         print(f"\n  {C.MUTED}LEAVE{C.RESET}")
         _choice("0", "Exit")
         choice = input(f"\n  {C.OK}▸{C.RESET}  ").strip()
@@ -813,7 +834,7 @@ def _print_identity(allow_external: bool) -> None:
     if public.get("city"):
         _field("AREA", f"{public.get('city')}, {public.get('country')}")
     if not allow_external:
-        _field("WAN", "disabled    pass --external", C.MUTED)
+        _field("WAN", "off until --external", C.MUTED)
     elif public.get("ip"):
         _field("WAN", public.get("ip"), C.OK)
     else:
@@ -985,13 +1006,13 @@ def _dispatch(args, logfile: str) -> int:
     selected = _selected_modules(args)
     labels = []
     if getattr(args, "audit", False):
-        labels.append("local audit")
+        labels.append("a checkup of this computer")
     elif selected:
-        labels.append("local scan")
+        labels.append("a scan of this computer")
     if args.outbound:
-        labels.append("outbound testing")
+        labels.append("a website check")
     if args.lookup:
-        labels.append("IP/domain lookup")
+        labels.append("an address lookup")
     external = bool(args.external)
     if not _confirm_action(", ".join(labels), allow_external=external, assume_yes=args.yes, silent=args.silent):
         return 2
@@ -1075,12 +1096,12 @@ def _interactive(args, logfile: str) -> int:
             return exit_code
 
         if special == "lookup":
-            if not _confirm_action("IP/domain lookup", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
+            if not _confirm_action("an address lookup", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
                 continue
             while True:
-                print(f"\n  {C.HEADER}:: IP/domain lookup ::{C.RESET}")
+                print(f"\n  {C.HEADER}:: Look up an address ::{C.RESET}")
                 try:
-                    target = input(f"  {C.OK}Enter IP/domain (or '1' for menu, '0' to exit):{C.RESET} ").strip()
+                    target = input(f"  {C.OK}Type a website or address (1 menu, 0 exit):{C.RESET} ").strip()
                 except EOFError:
                     return exit_code
                 if target == "1":
@@ -1095,20 +1116,20 @@ def _interactive(args, logfile: str) -> int:
             continue
 
         if special == "outbound":
-            if not _confirm_action("outbound testing", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
+            if not _confirm_action("a website check", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
                 continue
             aggressive = False
             if not args.silent and sys.stdin.isatty():
                 try:
-                    answer = input(f"  {C.WARN}Enable active probing? (y/N):{C.RESET} ").strip().lower()
+                    answer = input(f"  {C.WARN}Also contact the site with extra checks? (y/N):{C.RESET} ").strip().lower()
                 except EOFError:
                     return exit_code
                 if answer in {"y", "yes"}:
-                    aggressive = _confirm_active("outbound testing")
+                    aggressive = _confirm_active("the website check")
             while True:
-                print(f"\n  {C.HEADER}:: Outbound testing ::{C.RESET}")
+                print(f"\n  {C.HEADER}:: Check a website ::{C.RESET}")
                 try:
-                    target = input(f"  {C.OK}Enter target (or '1' for menu, '0' to exit):{C.RESET} ").strip()
+                    target = input(f"  {C.OK}Type the website (1 menu, 0 exit):{C.RESET} ").strip()
                 except EOFError:
                     return exit_code
                 if target == "1":
@@ -1134,19 +1155,19 @@ def _interactive(args, logfile: str) -> int:
             continue
 
         if special == "lan_discovery":
-            if not _confirm_action("neighbor discovery", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
+            if not _confirm_action("devices already seen", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
                 continue
             while True:
-                print(f"  {C.MUTED}Reading the local neighbor table...{C.RESET}")
+                print(f"  {C.MUTED}Reading devices this computer has already seen...{C.RESET}")
                 devices = get_network_devices(allow_external=args.external)
-                print_section("Neighbors")
+                print_section("Devices already seen")
                 rows = [[item["ip"], item["mac"], item.get("vendor") or "Unknown"] for item in devices.get("IPv4") or []]
                 if rows:
                     _table_or_lines(["IP address", "MAC address", "Vendor"], rows)
                 else:
-                    print(f"  {C.MUTED}No neighbors found.{C.RESET}")
+                    print(f"  {C.MUTED}No devices were already on the list.{C.RESET}")
                 try:
-                    choice = input(f"\n  {C.OK}[Enter] rescan, '1' menu, '0' exit:{C.RESET} ").strip()
+                    choice = input(f"\n  {C.OK}[Enter] look again, 1 menu, 0 exit:{C.RESET} ").strip()
                 except EOFError:
                     return exit_code
                 if choice == "1":
@@ -1156,7 +1177,12 @@ def _interactive(args, logfile: str) -> int:
             continue
 
         is_audit = special == "audit"
-        if not _confirm_action("local audit" if is_audit else "local scan", allow_external=args.external, assume_yes=args.yes, silent=args.silent):
+        if not _confirm_action(
+            "a checkup of this computer" if is_audit else "a scan of this computer",
+            allow_external=args.external,
+            assume_yes=args.yes,
+            silent=args.silent,
+        ):
             continue
         menu_choice = None
         discover_override = None
