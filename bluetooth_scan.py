@@ -1,108 +1,175 @@
 # bluetooth_scan.py
-# Asynchronous Bluetooth Low Energy (BLE) scanner using Bleak.
-# Wrapped in a synchronous function for compatibility with the threaded orchestrator.
+# Synchronous wrapper around a short Bleak advertisement scan.
 
 import asyncio
 import logging
 import platform
+import sys
+from pathlib import Path
+from typing import Optional
+
+from netutil import json_safe
 
 try:
     from bleak import BleakScanner
+
     BLEAK_AVAILABLE = True
 except ImportError:
     BLEAK_AVAILABLE = False
 
+
+def _rssi(value):
+    return value if isinstance(value, int) else None
+
+
+def _from_device(device, adv=None) -> dict:
+    name = getattr(device, "name", None) or "Unknown"
+    rssi = _rssi(getattr(device, "rssi", None))
+    metadata = getattr(device, "metadata", None)
+    manufacturer = {}
+    service_data = {}
+    if adv is not None:
+        name = getattr(device, "name", None) or getattr(adv, "local_name", None) or "Unknown"
+        rssi = _rssi(getattr(adv, "rssi", None))
+        if rssi is None:
+            rssi = _rssi(getattr(device, "rssi", None))
+        service_data = getattr(adv, "service_data", None) or {}
+        manufacturer = getattr(adv, "manufacturer_data", None) or {}
+    return {
+        "name": name or "Unknown",
+        "address": getattr(device, "address", "?"),
+        "rssi": rssi,
+        "metadata": json_safe(service_data if adv is not None else (metadata or {})),
+        "manufacturer_data": json_safe(manufacturer),
+    }
+
+
+def normalize_discovery(found) -> list[dict]:
+    """Turn Bleak's dict or list result into unique, strongest-signal records."""
+    items = []
+    if isinstance(found, dict):
+        values = list(found.values())
+    elif isinstance(found, list):
+        values = list(found)
+    else:
+        values = []
+    for value in values:
+        if isinstance(value, tuple) and len(value) >= 2:
+            items.append(_from_device(value[0], value[1]))
+        elif hasattr(value, "address"):
+            items.append(_from_device(value))
+    unique = {}
+    for item in items:
+        previous = unique.get(item["address"])
+        if previous is None:
+            unique[item["address"]] = item
+            continue
+        if item["rssi"] is not None and (previous["rssi"] is None or item["rssi"] > previous["rssi"]):
+            unique[item["address"]] = item
+    return sorted(unique.values(), key=lambda item: (item["rssi"] is None, -(item["rssi"] or 0), str(item["address"])))
+
+
 def _async_scan_wrapper(duration=5.0):
-    """Helper to run async bleak scan in a sync context."""
     async def perform():
-        # We must ask for advertisement data to get RSSI in newer Bleak versions
-        devices = await BleakScanner.discover(timeout=duration, return_adv=True)
-        return devices
-    
+        return await BleakScanner.discover(timeout=duration, return_adv=True)
+
     try:
-        # Check for existing loop
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             loop = None
-
         if loop and loop.is_running():
-            future = asyncio.run_coroutine_threadsafe(perform(), loop)
-            return future.result()
-        else:
-            return asyncio.run(perform())
-    except Exception as e:
-        logging.error(f"Async scan loop error: {e}")
-        return {}
+            return asyncio.run_coroutine_threadsafe(perform(), loop).result()
+        return asyncio.run(perform())
+    except Exception as exc:
+        logging.error("Async scan loop error: %s", exc)
+        return {"error": str(exc)}
 
-def scan_bluetooth(output_queue=None, stop_flag=None, **kwargs):
-    """
-    Scans for BLE devices.
-    """
+
+def describe_bluetooth_backend(exc, extension_tags, python_version) -> str:
+    """Explain a Windows Bleak backend that cannot be imported."""
+    major, minor = int(python_version[0]), int(python_version[1])
+    running = f"cp{major}{minor}"
+    tags = [str(tag) for tag in extension_tags if tag]
+    if tags and not any(running in tag for tag in tags):
+        return (
+            f"Bluetooth needs a WinRT build for Python {major}.{minor}. "
+            f"The installed extension is for {', '.join(tags)}."
+        )
+    text = str(exc).strip() or exc.__class__.__name__
+    return f"Bluetooth WinRT backend is not usable ({text})."
+
+
+def windows_bluetooth_backend() -> Optional[str]:
+    """Return a note when the Windows WinRT backend cannot be imported."""
+    if platform.system() != "Windows":
+        return None
+    try:
+        import winrt.windows.devices.bluetooth.advertisement  # noqa: F401
+
+        return None
+    except Exception as exc:
+        tags = []
+        try:
+            import winrt
+
+            root = Path(next(iter(winrt.__path__)))
+            for path in root.glob("_winrt*.pyd"):
+                parts = path.name.split(".")
+                if len(parts) >= 2:
+                    tags.append(parts[1])
+        except Exception:
+            tags = []
+        return describe_bluetooth_backend(exc, sorted(set(tags)), sys.version_info)
+
+
+def _duration_seconds(duration) -> float:
+    try:
+        seconds = float(duration if duration is not None else 5)
+    except (TypeError, ValueError):
+        seconds = 5.0
+    return min(30.0, max(1.0, seconds))
+
+
+def scan_bluetooth(output_queue=None, stop_flag=None, duration=None, **kwargs):
     if not BLEAK_AVAILABLE:
-        msg = "Module 'bleak' not found. Install with: pip install bleak"
-        logging.error(msg)
-        if output_queue: output_queue.put(msg)
-        return {"error": "missing_dependency", "note": msg}
+        message = "Module 'bleak' not found. Install with: pip install bleak"
+        logging.error(message)
+        if output_queue:
+            output_queue.put(message)
+        return {"status": "unavailable", "error": "missing_dependency", "note": message, "devices": [], "count": 0}
+
+    note = windows_bluetooth_backend()
+    if note:
+        logging.warning(note)
+        if output_queue:
+            output_queue.put(note)
+        return {"status": "unavailable", "error": "backend_unavailable", "note": note, "devices": [], "count": 0}
 
     if stop_flag and getattr(stop_flag, "is_set", lambda: False)():
-        return {"status": "stopped"}
+        return {"status": "stopped", "devices": [], "count": 0}
 
-    logging.info("Starting Bluetooth scan (5s)...")
-    if output_queue: output_queue.put("Scanning Bluetooth devices (5s)...")
+    seconds = _duration_seconds(kwargs.get("duration", duration))
+    logging.info("Starting Bluetooth scan (%.0fs)...", seconds)
+    if output_queue:
+        output_queue.put(f"Scanning Bluetooth devices ({seconds:.0f}s)...")
 
     try:
-        # Run the scan - returns dict: { "address": (device, adv_data) }
-        found_devices = _async_scan_wrapper(duration=5.0)
-        
-        results = []
-        
-        # Handle both old and new bleak return types just in case, but target new dict format
-        if isinstance(found_devices, dict):
-            for key, val in found_devices.items():
-                # val is tuple (device, advertisement_data)
-                d, adv = val
-                
-                name = d.name or adv.local_name or "Unknown"
-                address = d.address
-                rssi = adv.rssi
-                
-                results.append({
-                    "name": name,
-                    "address": address,
-                    "rssi": rssi,
-                    "metadata": adv.service_data
-                })
-                
-                log_line = f"  [BLE] {name} ({address}) Signal: {rssi}dBm"
-                logging.info(log_line)
-                if output_queue: output_queue.put(log_line)
-        
-        elif isinstance(found_devices, list):
-            # Fallback for older bleak versions returning list of devices
-            for d in found_devices:
-                name = d.name or "Unknown"
-                address = d.address
-                # old bleak attached rssi to device, new one doesn't. handle safely.
-                rssi = getattr(d, "rssi", "?")
-                
-                results.append({
-                    "name": name,
-                    "address": address,
-                    "rssi": rssi,
-                    "metadata": d.metadata
-                })
-                
-                log_line = f"  [BLE] {name} ({address}) Signal: {rssi}dBm"
-                logging.info(log_line)
-                if output_queue: output_queue.put(log_line)
-
+        found = _async_scan_wrapper(duration=seconds)
+        if isinstance(found, dict) and found.get("error") and "devices" not in found and len(found) == 1:
+            return {"status": "unavailable", "error": found["error"], "devices": [], "count": 0}
+        results = normalize_discovery(found)
+        for device in results:
+            line = f"  [BLE] {device['name']} ({device['address']}) Signal: {device['rssi']}dBm"
+            logging.info(line)
+            if output_queue:
+                output_queue.put(line)
         summary = f"Bluetooth scan finished. Found {len(results)} devices."
-        if output_queue: output_queue.put(summary)
-        
-        return {"devices": results, "count": len(results)}
-
-    except Exception as e:
-        logging.error(f"Bluetooth scan error: {e}")
-        if output_queue: output_queue.put(f"Bluetooth scan error: {e}")
-        return {"error": str(e)}
+        if output_queue:
+            output_queue.put(summary)
+        return {"status": "ok", "devices": results, "count": len(results)}
+    except Exception as exc:
+        logging.error("Bluetooth scan error: %s", exc)
+        if output_queue:
+            output_queue.put(f"Bluetooth scan error: {exc}")
+        return {"status": "unavailable", "error": str(exc), "devices": [], "count": 0}

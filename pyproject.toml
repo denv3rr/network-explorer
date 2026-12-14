@@ -1,0 +1,53 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "network-explorer"
+version = "2.2.0"
+description = "Local-first network and host assessment"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE.md" }
+authors = [{ name = "Denver Clark" }]
+dependencies = [
+    "requests>=2.28",
+    "ifaddr>=0.2.0",
+    "texttable>=1.6.7",
+    "bleak>=0.20",
+    "colorama>=0.4.6",
+]
+keywords = ["network", "wifi", "security", "inventory"]
+
+[project.scripts]
+nex = "network_explorer:main"
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[tool.setuptools]
+py-modules = [
+    "network_explorer",
+    "netutil",
+    "scan_plan",
+    "report",
+    "doctor",
+    "wifi_scan",
+    "port_scanner",
+    "bluetooth_scan",
+    "os_security",
+    "listeners",
+    "baseline",
+    "cases",
+    "network_scanner",
+    "pentest_tools",
+    "outbound_testing",
+    "reachability",
+    "console",
+    "ui_app",
+    "run",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

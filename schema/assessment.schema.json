@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/denv3rr/network-explorer/schema/assessment-2.2.json",
+  "title": "Network Explorer assessment",
+  "type": "object",
+  "required": ["tool", "version", "generated", "modules", "findings"],
+  "properties": {
+    "tool": { "const": "network-explorer" },
+    "version": { "type": "string" },
+    "generated": { "type": "string" },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string" },
+        "limitations": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "modules": { "type": "array" },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "severity", "title", "detail"],
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "enum": ["high", "medium", "low", "info"] },
+          "title": { "type": "string" },
+          "detail": { "type": "string" },
+          "subject": { "type": "string" },
+          "evidence": { "type": "string" },
+          "suppressed": { "type": "boolean" },
+          "suppression_reason": { "type": "string" }
+        }
+      }
+    },
+    "outbound": {},
+    "lookup": {},
+    "doctor": {}
+  }
+}

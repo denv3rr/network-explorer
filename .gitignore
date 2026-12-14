@@ -1,70 +1,10 @@
-# ============================
-# Network Explorer (.gitignore)
-# ============================
-
-# --- Python build & cache ---
 __pycache__/
 *.py[cod]
-*$py.class
-*.pyo
 .pytest_cache/
-.coverage
-htmlcov/
-.mypy_cache/
-.ruff_cache/
-
-# --- Virtual environments ---
-.env/
-.venv/
-env/
-venv/
-ENV/
-env.bak/
-venv.bak/
-
-# --- IDE & Editor files ---
-.vscode/
-.idea/
-*.code-workspace
-
-# --- System files ---
-.DS_Store
-Thumbs.db
-desktop.ini
-
-# --- Logs ---
-# Keep folder, ignore contents
-logs/*
-!logs/.gitkeep
-
-# --- Output & data ---
-*.log
-*.tmp
-*.bak
-*.old
-*.swp
-
-# --- Python packaging ---
-build/
-dist/
 *.egg-info/
-.eggs/
-
-# --- Reports / Results ---
-results.json
-*.csv
-*.xlsx
-*.json
-
-# --- OS specific ---
-*.lnk
-
-# --- Others ---
-# Exclude any temporary testing files or archives
-*.zip
-*.tar
-*.gz
-
-# --- Local scripts ---
-run.sh
-run.bat
+dist/
+build/
+.venv/
+logs/
+cases/
+nex-suppress.json

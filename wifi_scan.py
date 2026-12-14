@@ -1,315 +1,348 @@
 # wifi_scan.py
-# Windows: detect location permission + admin/elevation requirement and show clear guidance.
-# Also supports a diagnostic mode to dump raw netsh outputs via the runner.
-# Python 3.9+
+# Read the local Wi-Fi scan cache on Windows, Linux, and macOS.
+# Geolocation is optional, off by default, and reported once for the scan.
 
-import os
-import re
-import subprocess
 import logging
+import os
 import platform
-import requests
-import json
-import ifaddr
-from typing import Optional, Any
+import re
+from typing import Any, Optional
 
-def _run(cmd: list[str]) -> str:
-    try:
-        # Force utf-8 encoding to prevent cp1252 crashes on Windows
-        out = subprocess.run(
-            cmd, 
-            capture_output=True, 
-            text=True, 
-            check=True, 
-            encoding='utf-8', 
-            errors='replace'
-        )
-        return out.stdout
-    except Exception as e:
-        logging.debug(f"wifi cmd fail {' '.join(cmd)}: {e}")
-        try:
-            # still return stderr so we can parse error strings
-            return e.stderr if hasattr(e, "stderr") and e.stderr else ""
-        except Exception:
-            return ""
+import ifaddr
+import requests
+
+from netutil import run_command
+
 
 def _svc_running_windows(name: str) -> Optional[bool]:
-    out = _run(["sc", "query", name])
+    out = run_command(["sc", "query", name], timeout=8)
     if not out:
         return None
-    if "RUNNING" in out: return True
-    if "STOPPED" in out: return False
+    if "RUNNING" in out:
+        return True
+    if "STOPPED" in out:
+        return False
     return None
+
 
 def _is_admin_windows() -> Optional[bool]:
     try:
         import ctypes
+
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         return None
 
+
 def parse_windows_interfaces(text: str) -> list[str]:
     names = []
     for line in text.splitlines():
-        m = re.match(r"^\s*Name\s*:\s*(.+)$", line, flags=re.I)
-        if m:
-            names.append(m.group(1).strip())
+        match = re.match(r"^\s*Name\s*:\s*(.+)$", line, flags=re.I)
+        if match:
+            names.append(match.group(1).strip())
     return names
 
+
 def parse_windows_netsh_networks(text: str) -> list[dict[str, Any]]:
+    """Parse ``netsh wlan show networks mode=bssid``.
+
+    Signal and channel are kept from the strongest BSSID of each SSID block.
+    """
     networks = []
-    current = {}
-    # Regex adapted for various locale outputs, but focused on English headers
+    current = None
     ssid_re = re.compile(r"^\s*SSID\s+\d+\s*:\s*(.*)$", re.I)
     bssid_re = re.compile(r"^\s*BSSID\s+\d+\s*:\s*([0-9A-Fa-f:]{17})", re.I)
     sig_re = re.compile(r"^\s*Signal\s*:\s*(\d+)%", re.I)
     chan_re = re.compile(r"^\s*Channel\s*:\s*(\d+)", re.I)
     auth_re = re.compile(r"^\s*Authentication\s*:\s*(.*)$", re.I)
 
-    for line in text.splitlines():
-        line = line.strip()
-        if not line: continue
+    def finish(item):
+        if not item:
+            return
+        item.pop("_signal_is_latest", None)
+        networks.append(item)
 
-        m = ssid_re.match(line)
-        if m:
-            if current:
-                networks.append(current)
-            current = {"ssid": m.group(1).strip(), "bssids": []}
+    for raw in text.splitlines():
+        line = raw.rstrip("\r\n")
+        if not line.strip():
             continue
-        m = bssid_re.match(line)
-        if m:
-            current.setdefault("bssids", []).append(m.group(1).lower())
+        match = ssid_re.match(line)
+        if match:
+            finish(current)
+            current = {"ssid": match.group(1).rstrip(), "bssids": [], "signal": None, "channel": None}
             continue
-        m = sig_re.match(line)
-        if m:
-            current["signal"] = int(m.group(1))
+        if current is None:
             continue
-        m = chan_re.match(line)
-        if m:
-            current["channel"] = int(m.group(1))
+        match = bssid_re.match(line)
+        if match:
+            current["bssids"].append(match.group(1).lower())
             continue
-        m = auth_re.match(line)
-        if m:
-            current["auth"] = m.group(1).strip()
+        match = sig_re.match(line)
+        if match:
+            signal = int(match.group(1))
+            previous = current.get("signal")
+            current["_signal_is_latest"] = previous is None or signal >= previous
+            if current["_signal_is_latest"]:
+                current["signal"] = signal
             continue
-            
-    if current:
-        networks.append(current)
+        match = chan_re.match(line)
+        if match and current.get("_signal_is_latest", True):
+            current["channel"] = int(match.group(1))
+            continue
+        match = auth_re.match(line)
+        if match and not current.get("auth"):
+            current["auth"] = match.group(1).strip()
+    finish(current)
     return networks
+
 
 def _active_wired_hint() -> Optional[str]:
     try:
-        for ad in ifaddr.get_adapters():
-            name = (ad.nice_name or ad.name or "").lower()
-            is_wifi = any(k in name for k in ["wi-fi", "wifi", "wlan", "wireless", "air"])
-            for ip in ad.ips:
+        for adapter in ifaddr.get_adapters():
+            name = (adapter.nice_name or adapter.name or "").lower()
+            is_wifi = any(token in name for token in ("wi-fi", "wifi", "wlan", "wireless"))
+            for ip in adapter.ips:
                 addr = str(ip.ip)
-                if ":" in addr:
-                    continue
-                if addr.startswith("169.254.") or addr.startswith("127."):
+                if ":" in addr or addr.startswith("169.254.") or addr.startswith("127."):
                     continue
                 if not is_wifi:
-                    return f"Wired connection active ({ad.nice_name or ad.name}: {addr})"
+                    return f"Wired connection active ({adapter.nice_name or adapter.name}: {addr})"
     except Exception:
-        pass
+        logging.debug("wired hint failed", exc_info=True)
     return None
+
 
 def _adapter_lines() -> list[str]:
     lines = []
     try:
-        for ad in ifaddr.get_adapters():
-            name = ad.nice_name or ad.name or "Unknown"
-            addrs = []
-            for ip in ad.ips:
-                addr = str(ip.ip)
-                if ":" in addr:
-                    continue
-                addrs.append(addr)
+        for adapter in ifaddr.get_adapters():
+            name = adapter.nice_name or adapter.name or "Unknown"
+            addrs = [str(ip.ip) for ip in adapter.ips if ":" not in str(ip.ip)]
             if addrs:
                 lines.append(f"Adapter: {name} | IPv4: {', '.join(addrs)}")
     except Exception:
-        pass
+        logging.debug("adapter list failed", exc_info=True)
     return lines
+
+
+def _split_nmcli(line: str) -> list[str]:
+    """Split an ``nmcli -t`` line on unescaped colons and unescape ``\\`` sequences."""
+    parts = []
+    buf = []
+    index = 0
+    while index < len(line):
+        if line[index] == "\\" and index + 1 < len(line):
+            buf.append(line[index + 1])
+            index += 2
+            continue
+        if line[index] == ":":
+            parts.append("".join(buf))
+            buf = []
+            index += 1
+            continue
+        buf.append(line[index])
+        index += 1
+    parts.append("".join(buf))
+    return parts
+
 
 def parse_nmcli(text: str) -> list[dict[str, Any]]:
     nets = []
     for line in text.splitlines():
-        # nmcli -t is colon separated but can escape colons. Simple split for now.
-        parts = re.split(r"(?<!\\):", line)
-        if len(parts) < 5: continue
+        if not line.strip():
+            continue
+        parts = _split_nmcli(line)
+        if len(parts) < 5:
+            continue
         ssid, bssid, chan, sig, sec = parts[:5]
-
-        # Clean up escaped chars if necessary
-        ssid = ssid.replace("\\:", ":")
-        
-        n = {
-            "ssid": ssid or "<hidden>", 
-            "bssids": [bssid.lower()] if bssid else [],
-            "channel": int(chan) if chan.isdigit() else None,
-            "signal": int(sig) if sig.isdigit() else None,
-            "auth": sec
-        }
-        nets.append(n)
+        nets.append(
+            {
+                "ssid": ssid,
+                "bssids": [bssid.lower()] if bssid else [],
+                "channel": int(chan) if chan.isdigit() else None,
+                "signal": int(sig) if sig.isdigit() else None,
+                "auth": sec,
+            }
+        )
     return _merge_by_ssid(nets)
+
 
 def parse_airport(text: str) -> list[dict[str, Any]]:
     nets = []
     header = True
     for line in text.splitlines():
-        if header: header = False; continue
-        if not line.strip(): continue
+        if header:
+            header = False
+            continue
+        if not line.strip():
+            continue
         try:
             parts = re.split(r"\s{2,}", line.strip())
-            if len(parts) < 2: continue
+            if len(parts) < 2:
+                continue
             ssid, bssid = parts[0], parts[1].lower()
-            # RSSI is usually index 2
             rssi = parts[2] if len(parts) > 2 else "-90"
             chan = parts[3] if len(parts) > 3 else "0"
-            
-            sig = 2*(int(rssi)+100) if rssi.lstrip("-").isdigit() else 0
-            sig = max(0, min(100, sig))
-            
-            ch = int(chan.split(",")[0]) if chan.split(",")[0].isdigit() else 0
-            nets.append({"ssid": ssid or "<hidden>", "bssids": [bssid], "signal": sig, "channel": ch})
+            signal = 2 * (int(rssi) + 100) if rssi.lstrip("-").isdigit() else None
+            if signal is not None:
+                signal = max(0, min(100, signal))
+            channel_text = chan.split(",")[0]
+            channel = int(channel_text) if channel_text.isdigit() else None
+            nets.append({"ssid": ssid, "bssids": [bssid], "signal": signal, "channel": channel})
         except Exception:
             continue
     return _merge_by_ssid(nets)
 
-def _merge_by_ssid(items: list[dict]) -> list[dict]:
-    by = {}
-    for n in items:
-        key = n.get("ssid") or "<hidden>"
-        if key not in by:
-            by[key] = {**n}
-            by[key]["bssids"] = list(n.get("bssids") or [])
-        else:
-            by[key]["bssids"].extend(n.get("bssids") or [])
-            by[key]["bssids"] = sorted(list(set(by[key]["bssids"])))
-        if n.get("signal") is not None:
-            by[key]["signal"] = max(by[key].get("signal") or 0, n["signal"])
-        if n.get("channel") and not by[key].get("channel"):
-            by[key]["channel"] = n["channel"]
-    return [by[k] for k in sorted(by, key=lambda x: x.lower())]
 
-# ---- Geolocation ----
+def _merge_by_ssid(items: list[dict]) -> list[dict]:
+    merged = {}
+    order = []
+    for index, network in enumerate(items):
+        ssid = network.get("ssid") or ""
+        if ssid:
+            key = ssid
+        else:
+            bssids = network.get("bssids") or []
+            key = "hidden:" + (bssids[0] if bssids else str(index))
+        if key not in merged:
+            item = {**network, "ssid": ssid or "<hidden>"}
+            item["bssids"] = list(network.get("bssids") or [])
+            merged[key] = item
+            order.append(key)
+            continue
+        current = merged[key]
+        current["bssids"] = sorted(set(current["bssids"]) | set(network.get("bssids") or []))
+        if network.get("auth") and not current.get("auth"):
+            current["auth"] = network["auth"]
+        signal = network.get("signal")
+        previous = current.get("signal")
+        if isinstance(signal, (int, float)) and (not isinstance(previous, (int, float)) or signal > previous):
+            current["signal"] = signal
+            if network.get("channel"):
+                current["channel"] = network["channel"]
+        elif not current.get("channel") and network.get("channel"):
+            current["channel"] = network["channel"]
+    return [merged[key] for key in order]
+
+
+def sort_networks(networks: list[dict]) -> list[dict]:
+    def key(network):
+        signal = network.get("signal")
+        if isinstance(signal, (int, float)):
+            return (1, float(signal))
+        return (0, 0.0)
+
+    return sorted(networks, key=key, reverse=True)
+
 
 def _post_json(url, payload, timeout=5):
     try:
         return requests.post(url, json=payload, timeout=timeout)
-    except Exception as e:
-        logging.debug(f"HTTP POST {url} failed: {e}")
+    except Exception as exc:
+        logging.debug("HTTP POST %s failed: %s", url, exc)
         return None
 
+
 def geolocate_bssids(bssids: list[str], allow_external: bool) -> Optional[dict]:
-    if not bssids: return None
-    if not allow_external: return None
+    if not bssids or not allow_external:
+        return None
     mls = os.getenv("MLS_API_KEY")
-    gkey = os.getenv("GOOGLE_GEO_API_KEY")
-    
-    # Mozilla Location Service
+    google_key = os.getenv("GOOGLE_GEO_API_KEY")
     if mls:
-        url = f"https://location.services.mozilla.com/v1/geolocate?key={mls}"
-        r = _post_json(url, {"wifiAccessPoints": [{"macAddress": b} for b in bssids]})
-        if r and r.ok: return r.json()
-        
-    # Google Geolocation API
-    if gkey:
-        url = f"https://www.googleapis.com/geolocation/v1/geolocate?key={gkey}"
-        r = _post_json(url, {"wifiAccessPoints": [{"macAddress": b} for b in bssids]})
-        if r and r.ok: return r.json()
+        response = _post_json(
+            f"https://location.services.mozilla.com/v1/geolocate?key={mls}",
+            {"wifiAccessPoints": [{"macAddress": bssid} for bssid in bssids]},
+        )
+        if response is not None and response.ok:
+            return response.json()
+    if google_key:
+        response = _post_json(
+            f"https://www.googleapis.com/geolocation/v1/geolocate?key={google_key}",
+            {"wifiAccessPoints": [{"macAddress": bssid} for bssid in bssids]},
+        )
+        if response is not None and response.ok:
+            return response.json()
     return None
+
 
 def geolocate_ip_fallback(allow_external: bool) -> Optional[dict]:
     if not allow_external:
         return None
     try:
-        r = requests.get("https://ipapi.co/json/", timeout=4)
-        if r.ok:
-            j = r.json()
-            if j.get("latitude") and j.get("longitude"):
-                return {"location": {"lat": j["latitude"], "lng": j["longitude"]}, "accuracy": None}
+        response = requests.get("https://ipapi.co/json/", timeout=4)
+        if response.ok:
+            payload = response.json()
+            if payload.get("latitude") and payload.get("longitude"):
+                return {"location": {"lat": payload["latitude"], "lng": payload["longitude"]}, "accuracy": None}
     except Exception:
-        pass
+        logging.debug("ip geolocation failed", exc_info=True)
     return None
 
-# ---------------- public API ----------------
 
-def scan_wifi(wifi_interface: Optional[str] = None,
-              output_queue=None,
-              stop_flag=None,
-              do_geolocation: bool = False,
-              allow_external: bool = True,
-              diag: bool = False,
-              **_ignore) -> dict[str, Any]:
-    """
-    Scanner Entry Point.
-    """
+def _emit_diag(lines: list[str], output_queue) -> None:
+    for line in lines:
+        if output_queue:
+            output_queue.put(line)
+        else:
+            print(line)
+
+
+def scan_wifi(
+    wifi_interface: Optional[str] = None,
+    output_queue=None,
+    stop_flag=None,
+    do_geolocation: bool = False,
+    allow_external: bool = False,
+    diag: bool = False,
+    **_ignore,
+) -> dict[str, Any]:
     if stop_flag and getattr(stop_flag, "is_set", lambda: False)():
-        return {"status": "stopped"}
+        return {"status": "stopped", "networks": []}
 
     osname = platform.system()
     networks: list[dict] = []
-    result = {"status": "ok", "networks": networks}
-
+    result: dict[str, Any] = {"status": "ok", "networks": networks}
     logging.info("Starting Wi-Fi scan...")
-    if output_queue: output_queue.put("Scanning Wi-Fi networks...")
+    if output_queue:
+        output_queue.put("Scanning Wi-Fi networks...")
 
     try:
         if osname == "Windows":
-            # Check service and admin
-            lfsvc = _svc_running_windows("lfsvc")  # Geolocation Service
-            wlan  = _svc_running_windows("WlanSvc")
+            lfsvc = _svc_running_windows("lfsvc")
+            wlan = _svc_running_windows("WlanSvc")
             admin = _is_admin_windows()
-
-            int_text = _run(["netsh", "wlan", "show", "interfaces"])
+            int_text = run_command(["netsh", "wlan", "show", "interfaces"], timeout=20)
             names = parse_windows_interfaces(int_text)
             if wifi_interface:
                 names = [wifi_interface]
+            result["interfaces"] = names
             if diag:
-                if output_queue:
-                    output_queue.put("--- Wi-Fi diag (Windows) ---")
-                    for line in int_text.splitlines():
-                        output_queue.put("  " + line)
-                    for line in _adapter_lines():
-                        output_queue.put("  " + line)
-                    wired_hint = _active_wired_hint()
-                    if wired_hint:
-                        output_queue.put("  " + wired_hint)
-                else:
-                    print("--- Wi-Fi diag (Windows) ---")
-                    for line in int_text.splitlines():
-                        print("  " + line)
-                    for line in _adapter_lines():
-                        print("  " + line)
-                    wired_hint = _active_wired_hint()
-                    if wired_hint:
-                        print("  " + wired_hint)
+                diag_lines = ["--- Wi-Fi diag (Windows) ---", *("  " + line for line in int_text.splitlines())]
+                diag_lines.extend("  " + line for line in _adapter_lines())
+                wired = _active_wired_hint()
+                if wired:
+                    diag_lines.append("  " + wired)
+                _emit_diag(diag_lines, output_queue)
             if not names:
-                msg = "No wireless interfaces detected."
-                result.update({"status": "no_adapter", "note": msg, "reason": "no_interface"})
-                if output_queue: output_queue.put(msg)
+                message = "No wireless interfaces detected."
+                result.update(status="no_adapter", note=message, reason="no_interface", networks=[])
+                if output_queue:
+                    output_queue.put(message)
                 return result
 
-            # Attempt a scan per interface
             all_errors = []
             saw_admin_error = False
             saw_location_error = False
             for name in names:
-                out = _run(["netsh", "wlan", "show", "networks", f"interface={name}", "mode=Bssid"])
-                lower = (out or "").lower()
+                out = run_command(["netsh", "wlan", "show", "networks", f"interface={name}", "mode=Bssid"], timeout=30)
                 if diag:
-                    if output_queue:
-                        output_queue.put(f"--- netsh show networks for '{name}' ---")
-                        for line in (out or "").splitlines():
-                            output_queue.put("  " + line)
-                    else:
-                        print(f"--- netsh show networks for '{name}' ---")
-                        for line in (out or "").splitlines():
-                            print("  " + line)
-                # Detect common permission cases
-                needs_location = ("location permission" in lower) or ("ms-settings:privacy-location" in lower)
-                needs_admin    = ("requires elevation" in lower) or ("access is denied" in lower)
-
+                    _emit_diag(
+                        [f"--- netsh show networks for '{name}' ---", *("  " + line for line in (out or "").splitlines())],
+                        output_queue,
+                    )
+                lower = (out or "").lower()
+                needs_location = "location permission" in lower or "ms-settings:privacy-location" in lower
+                needs_admin = "requires elevation" in lower or "access is denied" in lower
                 if needs_location or needs_admin:
                     reason = []
                     if needs_location:
@@ -319,12 +352,10 @@ def scan_wifi(wifi_interface: Optional[str] = None,
                         reason.append("Not elevated (Run as Administrator)")
                         saw_admin_error = True
                     all_errors.append(", ".join(reason))
+                networks.extend(parse_windows_netsh_networks(out or ""))
 
-                nets = parse_windows_netsh_networks(out)
-                networks.extend(nets)
-
+            networks = _merge_by_ssid(networks)
             if not networks:
-                # No networks visible due to perms or radio state
                 note_bits = []
                 if wlan is False:
                     note_bits.append("WLAN AutoConfig service is STOPPED")
@@ -336,84 +367,91 @@ def scan_wifi(wifi_interface: Optional[str] = None,
                     note_bits.append("Location services disabled")
                 if not note_bits and all_errors:
                     note_bits.append("; ".join(all_errors))
-                if not note_bits and "State                  : disconnected" in int_text:
+                if not note_bits and re.search(r"State\s*:\s*disconnected", int_text, re.I):
                     note_bits.append("Wi-Fi adapter is disconnected")
-                wired_hint = _active_wired_hint()
-                if wired_hint:
-                    note_bits.append(wired_hint)
-
+                wired = _active_wired_hint()
+                if wired:
+                    note_bits.append(wired)
                 reason = "; ".join(note_bits) if note_bits else "No scanable networks returned by netsh"
-                msg = f"Wi-Fi scan returned no data — {reason}."
-                result.update({"status": "ok_empty", "note": msg, "reason": reason, "interfaces": names})
-                if output_queue: output_queue.put(msg)
+                message = f"Wi-Fi scan returned no data — {reason}."
+                result.update(status="ok_empty", note=message, reason=reason, networks=[])
+                if output_queue:
+                    output_queue.put(message)
                 return result
 
         elif osname == "Linux":
-            text = _run(["nmcli", "-t", "-f", "SSID,BSSID,CHAN,SIGNAL,SECURITY", "dev", "wifi", "list"])
+            command = ["nmcli", "-t", "-f", "SSID,BSSID,CHAN,SIGNAL,SECURITY", "dev", "wifi", "list"]
+            if wifi_interface:
+                command.extend(["ifname", wifi_interface])
+            text = run_command(command, timeout=30)
             if text.strip():
                 networks = parse_nmcli(text)
             else:
-                msg = "nmcli returned no data (no adapter, rfkill, or permissions)."
-                result.update({"status": "no_adapter", "note": msg, "reason": "nmcli_empty"})
-                if output_queue: output_queue.put(msg)
+                message = "nmcli returned no data (no adapter, rfkill, or permissions)."
+                result.update(status="no_adapter", note=message, reason="nmcli_empty", networks=[])
+                if output_queue:
+                    output_queue.put(message)
                 return result
 
         elif osname == "Darwin":
             airport = "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport"
-            text = _run([airport, "-s"])
+            text = run_command([airport, "-s"], timeout=30)
             if text.strip():
                 networks = parse_airport(text)
             else:
-                msg = "airport returned no data."
-                result.update({"status": "no_adapter", "note": msg, "reason": "airport_empty"})
-                if output_queue: output_queue.put(msg)
+                message = "airport returned no data."
+                result.update(status="no_adapter", note=message, reason="airport_empty", networks=[])
+                if output_queue:
+                    output_queue.put(message)
                 return result
-
         else:
-            msg = f"Wi-Fi scan not supported on {osname}."
-            result.update({"status": "unsupported", "note": msg, "reason": "os_unsupported"})
-            if output_queue: output_queue.put(msg)
+            message = f"Wi-Fi scan not supported on {osname}."
+            result.update(status="unsupported", note=message, reason="os_unsupported", networks=[])
+            if output_queue:
+                output_queue.put(message)
             return result
 
-        # Optional geolocation
-        if networks:
-            if do_geolocation and not allow_external:
-                msg = "Geolocation requested but external lookups are disabled."
-                logging.info(msg)
-                if output_queue: output_queue.put(msg)
-            elif do_geolocation:
-                if output_queue: output_queue.put("Performing geolocation lookup...")
-                all_bssids = sorted({b for n in networks for b in (n.get("bssids") or [])})
-                # Prefer BSSID lookup, fallback to IP
-                geo = geolocate_bssids(all_bssids, allow_external=allow_external) or geolocate_ip_fallback(allow_external=allow_external)
-                
-                if geo and "location" in geo:
-                    for n in networks:
-                        n["location"] = geo["location"]
-                        n["accuracy_m"] = geo.get("accuracy")
-            
-            # Sort by signal
-            networks.sort(key=lambda x: x.get("signal", 0), reverse=True)
+        networks = sort_networks(networks)
+        if do_geolocation and not allow_external:
+            message = "Geolocation requested but external lookups are disabled."
+            result["geolocation_note"] = message
+            logging.info(message)
+            if output_queue:
+                output_queue.put(message)
+        elif do_geolocation and networks:
+            if output_queue:
+                output_queue.put("Performing geolocation lookup...")
+            bssids = sorted({bssid for network in networks for bssid in (network.get("bssids") or [])})
+            geo = geolocate_bssids(bssids, allow_external=allow_external)
+            method = "wifi"
+            if not geo:
+                geo = geolocate_ip_fallback(allow_external=allow_external)
+                method = "ip"
+            if geo and isinstance(geo.get("location"), dict):
+                result["geolocation"] = {
+                    "location": geo["location"],
+                    "accuracy_m": geo.get("accuracy"),
+                    "method": method,
+                }
 
-            # print human lines to logs
-            for n in networks:
-                ssid = n.get("ssid") or "<hidden>"
-                bssid_count = len(n.get("bssids") or [])
-                sig = n.get("signal"); ch = n.get("channel")
-                line = f"SSID='{ssid}'  BSSIDs={bssid_count}  Signal={sig if sig is not None else '?'}%  Ch={ch if ch else '?'}"
-                if n.get("location"):
-                    loc = n["location"]
-                    line += f"  Geo={loc.get('lat'):.5f},{loc.get('lng'):.5f}"
-                    if n.get("accuracy_m"):
-                        line += f" ±{int(n['accuracy_m']):d}m"
-                logging.info(line)
-                if output_queue: output_queue.put(line)
+        for network in networks:
+            ssid = network.get("ssid") or "<hidden>"
+            signal = network.get("signal")
+            channel = network.get("channel")
+            line = (
+                f"SSID='{ssid}'  BSSIDs={len(network.get('bssids') or [])}  "
+                f"Signal={signal if signal is not None else '?'}%  Ch={channel if channel else '?'}"
+            )
+            logging.info(line)
+            if output_queue:
+                output_queue.put(line)
 
         result["networks"] = networks
+        result["count"] = len(networks)
         result["status"] = "ok" if networks else "ok_empty"
         return result
-
-    except Exception as e:
-        logging.error(f"wifi scan error: {e}")
-        if output_queue: output_queue.put(f"wifi scan error: {e}")
-        return {"status": "error", "error": str(e), "networks": []}
+    except Exception as exc:
+        logging.error("wifi scan error: %s", exc)
+        if output_queue:
+            output_queue.put(f"wifi scan error: {exc}")
+        return {"status": "error", "error": str(exc), "networks": []}

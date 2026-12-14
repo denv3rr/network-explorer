@@ -1,225 +1,103 @@
-<div align="center">
+# Network Explorer
 
-  <div>
+Local-first network and host assessment for Windows, Linux, and macOS. It inventories this computer, reads the neighbor table, and can make a slow, identified check of a web host you are allowed to test.
 
-  <!-- Shields.io Info -->
-  [![Python](https://img.shields.io/badge/python-3.9+-blue)](#)
-  ![GitHub repo size](https://img.shields.io/github/repo-size/denv3rr/network-explorer)
-  ![GitHub Created At](https://img.shields.io/github/created-at/denv3rr/network-explorer)
-  ![Last Commit](https://img.shields.io/github/last-commit/denv3rr/network-explorer)
-  ![Issues](https://img.shields.io/github/issues/denv3rr/network-explorer)
-  ![License](https://img.shields.io/github/license/denv3rr/network-explorer)
-  ![Website](https://img.shields.io/website?url=https%3A%2F%2Fseperet.com&label=seperet.com)
+Version 2 defaults to the safe profile. A port check of this computer reads the operating-system socket table. A connect scan is used for other hosts. External lookups stay off until you pass `--external`.
 
-  <!-- OS Icons -->
-  <img width="32" alt="image" src="https://github.com/user-attachments/assets/3b32cddc-c6c6-4acc-b2de-d01b30e5613d" />
-  <img width="32" alt="image" src="https://github.com/user-attachments/assets/af8dec60-cab6-4c1a-8ea3-9cb2d75e8516" />
-  <img width="32" alt="image" src="https://github.com/user-attachments/assets/df923ccd-dd6a-4b86-9864-2c5d6cea4e4a" />
+The repeatable research command is `nex audit`. It writes a case directory and does not run active web probes. See [CHECKS.md](CHECKS.md) for what each check establishes.
 
-  </div>
-  
-</div>
+## Install
 
-<br><br>
-
-<div align="center">
-
-<div align="center">
-  <a href="https://seperet.com">
-    <img width="100" src=https://github.com/denv3rr/denv3rr/blob/main/IMG_4225.gif/>    
-  </a>
-</div>
-
-  [About](#about) |
-  [Features](#features) |
-  [Quick Start](#quick-start) |
-  [Manual Installation](#manual-installation) |
-  [Specific Usage](#specific-usage) |
-  [Logs](#logs) |
-  [Troubleshooting](#troubleshooting) |
-  [seperet.com](https://seperet.com)
-  
-</div>
-
----
-
-## About
-
-A Python tool for quick **network and host security assessment**.
-
----
-
-## Features
-
-- **Main Menu**
-  - Launch without flags or arguments to access a user-friendly menu.
-- **Wi-Fi scanning**
-  - Lists visible networks, channels, BSSIDs, signal strength, and optional BSSID/IP geolocation.
-- **Port scanning**
-  - **Top TCP** (Fast), **Full Connect**, and **UDP** (Payload Probe) modes.
-- **Bluetooth scanning**
-  - Discovers nearby BLE devices with RSSI signal strength and metadata (using `bleak`).
-- **OS security checks**
-  - Detects Firewall status and Antivirus presence on Windows, Linux, and macOS.
-- **Network metadata scanning**
-  - Identifies connection type (Wired/Wi-Fi), local identity, public IP, ISP, ASN, and geographic info.
-- **Outbound testing (Web/DNS)**
-  - Safe by default with very low request rate; optional active probing with explicit warning/acknowledgement.
-  - External OSINT (RDAP, DNS-over-HTTPS, GeoIP) only when `--external` is enabled.
-- **Full Scan mode**
-  - One-click execution of all modules with intelligent defaults.
-
----
-
-## Quick Start
-
-Run:
+Python 3.9 or newer.
 
 ```bash
-git clone https://github.com/denv3rr/network-explorer.git
-cd network-explorer
-python run.py
+python -m pip install .
+nex
 ```
 
----
+That installs the `nex` command. From a checkout, `python run.py` runs the same program without installing it. A non-interactive run never installs missing packages unless `NEX_AUTO_INSTALL=1`.
 
-## Manual Installation
-
-### **1. Check Requirements**
-
-- **Python 3.9+**
-- Modules auto-installed at runtime via `requirements.txt` (you may be prompted). See <a href="#quick-start">Quick Start</a> above.
-  - Set `NEX_AUTO_INSTALL=1` to allow auto-install without prompts.
-  - `requests`
-  - `ifaddr`
-  - `texttable`
-  - `bleak`
-  - `colorama`
-
-- or install with this command before running:
-
-```bash
-pip install -r requirements.txt
-```
-
-### **2. Clone or Download**
-
-- Clone
-
-  - ```bash
-    git clone https://github.com/denv3rr/network-explorer.git
-    cd network-explorer
-    ```
-- Download
-  
-    - `.zip`:  [network-explorer-main](https://github.com/denv3rr/network-explorer/archive/refs/heads/main.zip)
-
-### **3. Run**
-  
-```bash
-python run.py
-```
-
----
-
-## Specific Usage
-
-### **Basic commands**
+## Commands
 
 | Action | Command |
-|--------|----------|
-| Quick Start | `python run.py` |
-| Run all modules | `python run.py --all` |
-| Wi-Fi scan only | `python run.py --wifi` |
-| Port scan (top) | `python run.py --ports` |
-| Port scan (custom range) | `python run.py --ports 1-2000` |
-| Port scan profile | `python run.py --ports --profile aggressive` |
-| Port scan rate limit | `python run.py --ports --rate 200` |
-| Network metadata (wired support) | `python run.py --network` |
-| OS security check | `python run.py --os` |
-| Bluetooth scan | `python run.py --bluetooth` |
-| Outbound testing (safe, low-rate) | `python run.py --outbound example.com` |
-| Outbound testing with OSINT | `python run.py --outbound example.com --external` |
-| Outbound testing (active) | `python run.py --outbound example.com --outbound-active --active-ok` |
-| Outbound testing with rate limit | `python run.py --outbound example.com --outbound-rate 5` |
-| Outbound active requires ack | `--active-ok` must be supplied to proceed |
-| Allow external lookups | `python run.py --network --external` |
-| Skip confirmation prompts | `python run.py --all --yes` |
-| Wi-Fi diagnostic dump | `python run.py --wifi --wifi-diag` |
-| Specify Wi-Fi interface | `python run.py --wifi --wifi_interface "Wi-Fi"` |
+| --- | --- |
+| Command line or console | `nex` |
+| Environment check | `nex --doctor` |
+| Local audit, with a case file | `nex audit --yes` |
+| List saved cases | `nex cases` |
+| Compare the two newest cases | `nex diff` |
+| Repeat an audit and print the delta | `nex watch --interval 15m --yes` |
+| Local case console | `nex ui` |
+| Full local scan | `nex --all --yes` |
+| This computer, top TCP ports | `nex --ports --yes` |
+| Listening sockets | `nex --listeners --yes` |
+| Compare two reports | `nex diff old.json new.json` |
+| Explicit ports | `nex --ports 22,80,443 --host 127.0.0.1 --yes` |
+| Neighbors as well | `nex --ports --discover --yes` |
+| Wi-Fi | `nex --wifi --yes` |
+| Network metadata | `nex --network --yes` |
+| Firewall and antivirus | `nex --os --yes` |
+| Bluetooth, 8 seconds | `nex --bluetooth --bt-seconds 8 --yes` |
+| Public IP and vendor names | `nex --network --external --yes` |
+| IP or domain lookup | `nex --lookup example.com --external --yes` |
+| Outbound header and certificate check | `nex --outbound example.com --yes` |
+| JSON and Markdown | `nex --os --json report.json --report report.md --yes` |
 
-## Flags
+Add `--yes` when stdin is not a terminal. `--silent` also skips the confirmation.
 
-### Safe vs Active
-- **Safe mode**: Minimal, low-rate requests and passive checks only.
-- **Active mode**: Sends additional probes (paths/methods); requires `--outbound-active` and `--active-ok`.
+## What a scan does
 
-### FAQ
+- **OS check** reads the local firewall profiles and registered antivirus, plus a baseline: disk encryption, Secure Boot, local administrators, password policy, SMB signing, Remote Desktop, update age, DNS, proxy, and the connected Wi-Fi network. On Windows it uses PowerShell and falls back to `netsh`.
+- **Network metadata** lists interface addresses, the IPv4 default gateway, and the connection type. IPv6 addresses are shown as bare addresses. Automatic 169.254 addresses on adapters without a lease are omitted. `--external` adds the public IP and its rough location.
+- **Listening sockets** come from `netstat -ano` or `ss`, with the bind address and process. On this computer, `--ports` uses that table for TCP and finishes in one read. Loopback-only sockets stay informational.
+- **Port scan** of another host is a non-blocking TCP connect scan in batches of 64, with one timeout per batch. The safe default is a short list, a rate limit, and no banner reads. `--protocol udp` probes a few well-known UDP services. Pass `--host` for other machines, or `--discover` to add addresses from the local neighbor table.
+- **Wi-Fi** reads the OS scan cache (`netsh`, `nmcli`, or `airport`). A single approximate area is shown only when you pass both `--geo` and `--external`, and only if `MLS_API_KEY` or `GOOGLE_GEO_API_KEY` is set. Otherwise the fallback is the public IP location, labeled as such.
+- **Bluetooth** listens for BLE advertisements for a few seconds.
+- **Neighbors** are read from `arp -a` or `ip neigh`. Vendor names come from a local cache. `--external` fills unknown vendors from macvendors.co.
+- **Outbound check** requests the HTTPS home page, reads the certificate, and resolves DNS. The default rate is 0.5 requests per second and the cap is 5. Active probing is separate and requires both `--outbound-active` and `--active-ok`.
 
-**Does safe mode avoid touching the target?**  
-Safe mode still makes low-rate HTTP/DNS requests to the target; it is designed to be low-impact, not invisible.
+## Profiles
 
-**How do I enable external OSINT?**  
-Use `--external` to allow RDAP, DNS-over-HTTPS, and GeoIP lookups.
+| Profile | Port scan |
+| --- | --- |
+| `safe` (default) | Top TCP ports, no banners, about 200 ports per second |
+| `normal` | Top TCP ports with HTTP banners |
+| `aggressive` | TCP 1-1024 with banners |
 
-**Why do I need `--active-ok`?**  
-Active probing can trigger alerts or violate acceptable use; explicit acknowledgement is required.
+An explicit port list such as `--ports 22,80,443` or `--ports 1-2000` replaces the profile's port selection. `--fast` forces the short TCP list.
 
-### General
-- `--external`: Allow external lookups (public IP, MAC vendor, OSINT).
-- `--yes`: Skip confirmation prompts.
-- `--json <file>`: Write full results to a JSON file.
+## Reports
 
-### Port Scanning
-- `--ports [start-end]`: Run port scan (default `1-1024` when provided).
-- `--profile safe|normal|aggressive`: Port scan profile.
-- `--rate <ports/sec>`: Rate limit ports/sec per host.
-- `--timeout <seconds>`: Socket timeout.
-- `--workers <count>`: Worker threads.
-- `--no-banner`: Skip banner grabbing.
+`--json` writes a versioned object with `modules`, `findings`, and any lookup or outbound result. The shape is described in [schema/assessment.schema.json](schema/assessment.schema.json). `--report` writes Markdown. Each finding has a stable id, a subject, and, when there is one, an evidence line.
 
-### Wi-Fi
-- `--wifi`: Run Wi-Fi scan.
-- `--wifi_interface "<name>"`: Specify Wi-Fi interface.
-- `--wifi-diag`: Print diagnostic netsh output.
-- `--geo`: Enable Wi-Fi geolocation (requires `--external`).
+`nex audit` writes `cases/<host>/<timestamp>/` with `result.json`, `report.md`, and the raw command output under `evidence/`. `--case-dir` changes the root. Cases are kept. The rolling log under `logs/` is still pruned after 7 days.
 
-### Outbound Testing
-- `--outbound [target]`: Run outbound testing (safe by default).
-- `--outbound-active`: Enable active outbound probing (requires acknowledgement).
-- `--active-ok`: Acknowledge active probing risk to proceed.
-- `--outbound-rate <req/sec>`: Rate limit outbound requests (defaults to low-rate safe mode).
+`nex diff` compares the two newest cases for this computer. `nex diff old.json new.json` compares those files, and `nex diff new.json` compares that file with the previous case for the same host. The diff prints findings that were added, changed, or cleared. A change is the same id and subject with a different severity, title, detail, or suppression. An audit prints the same match against the previous case when the run finishes, and a one-line tally as each module finishes.
 
-### Deprecated
+`nex` with no arguments opens a picker. Arrow keys move the filled row, and Enter confirms it. The choices are the command line, the local console, and exit. Enter on the first row opens the command line. `nex cases` lists the saved audits. `nex watch --interval 15m` repeats the local audit and prints the delta. The interval is at least 30 seconds. `nex ui` opens the console directly, on `127.0.0.1`, and opens a browser. The page is not reachable from another machine.
 
----
+A suppression file named `nex-suppress.json`, or passed with `--suppress`, has the form `{"suppress": [{"id": "NEX-LISTEN-445", "subject": "lab", "reason": "loopback", "until": "2027-01-01"}]}`. An `until` value has to be `YYYY-MM-DD`. A date that does not parse is rejected, and it does not hide the finding.
+
+`--strict` exits 1 when an unsuppressed finding is high. A check that could not run also exits 1. Declining the confirmation exits 2.
 
 ## Logs
 
-- Logs are automatically written to the `logs/` directory.
-- Files follow timestamp format:
-  ```
-  NEX_YYYYMMDD_HHMMSS.log
-  ```
-- Old logs (>7 days) are automatically pruned.
+Logs are written to `logs/NEX_YYYYMMDD_HHMMSS.log` next to the program, or to `--log-dir`. Files older than 7 days are removed. Log lines do not include color codes.
 
----
+## Permission
+
+Use this on hosts and networks you own or have permission to test. Outbound checks contact the target. Active outbound probing can trip monitoring and needs `--active-ok`. External lookups send IP addresses or MAC vendors to third-party services.
 
 ## Troubleshooting
 
-| Issue | Fix |
-|-------|-----|
-| **Wi-Fi scan shows “No Wi-Fi data.”** | Ensure Wi-Fi adapter is enabled and, on Windows, run as **Administrator** with **Location Services ON**. |
-| **No results on wired connection** | Use `--network` to retrieve public IP and geolocation via IP-based lookup. |
-| **Permission errors (Linux/macOS)** | Run with `sudo` if needed for raw socket access. |
+| Issue | What to check |
+| --- | --- |
+| Wi-Fi scan is empty on Windows | Run as Administrator and turn Location services on. `python run.py --doctor` reports both. |
+| Public IP says disabled | Pass `--external`. |
+| Port scan only shows this computer | That is the default. Pass `--host` or `--discover`. A check of this computer reads the socket table. |
+| Bluetooth says unavailable | The radio is off, `bleak` is missing, or the Windows WinRT package was built for a different Python version. |
+| Linux firewall is unknown | `ufw`, `firewalld`, `nft`, or `iptables` may need permission to read the rules. |
 
----
+## License
 
-[COMMENT]: <LOGO*****************************************>
-<div align="center">
-  <a href="https://seperet.com">
-    <img src=https://github.com/denv3rr/denv3rr/blob/main/IMG_4225.gif/>    
-  </a>
-</div>
-
-
+MIT. See [LICENSE.md](LICENSE.md).
